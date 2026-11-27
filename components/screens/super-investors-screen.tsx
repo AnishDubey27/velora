@@ -3,8 +3,7 @@
 import { useEffect, useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import useSWR from "swr";
-import { ArrowLeft, Search, Info, TrendingUp, TrendingDown, ChevronRight, Crown, Flame, BarChart3, Calendar, Clock, Check, Filter, X } from "lucide-react";
-import { PieChart, Pie, Cell, ResponsiveContainer } from "recharts";
+import { ArrowLeft, Search, Info, ChevronRight, Flame, Clock, Filter, AlertTriangle, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /* ─────────────────── Types ─────────────────── */
@@ -15,35 +14,42 @@ type InvestorSummary = {
   cik: string;
   description: string;
   latestFilingDate: string | null;
-  quarter: string;
+  reportDate: string | null;
+  quarter: string | null;
+  has13FFiling: boolean;
 };
+
+type ConvictionAction = "New Position" | "Added" | "Reduced" | "Exited";
 
 type ConvictionPlay = {
   rank: number;
-  ticker: string;
+  ticker: string | null;
+  cusip: string;
   company: string;
   investorCount: number;
   investors: string[];
-  action: string;
-};
-
-type TopPerformer = {
-  person: string;
-  firm: string;
-  ytdReturn: number;
+  action: ConvictionAction;
+  quarter: string;
 };
 
 type NotableTrade = {
   investor: string;
-  ticker: string;
+  person: string;
+  cik: string;
+  ticker: string | null;
+  cusip: string;
+  company: string;
+  action: ConvictionAction;
+  sharesChange: number;
+  currentShares: number;
+  previousShares: number;
+  reportedValue: number;
+  previousValue: number;
+  reportDate: string;
+  filingDate: string;
+  quarter: string;
   details: string;
-  action: string;
   value: string;
-};
-
-type SectorData = {
-  sector: string;
-  value: number;
 };
 
 type ApiResponse = {
@@ -54,43 +60,25 @@ type ApiResponse = {
     reduced: ConvictionPlay[];
     exited: ConvictionPlay[];
   };
-  topPerformers: TopPerformer[];
   notableTrades: NotableTrade[];
-  sectorConcentration: SectorData[];
+  reportQuarter: string | null;
+  reportDate: string | null;
+  priorReportDate: string | null;
+  filersCompared: number;
+  source: string;
+  fetchedAt?: string;
+  error?: string;
 };
 
 /* ─────────────────── Constants ─────────────────── */
 
-const CONVICTION_TABS = ['New', 'Added', 'Reduced', 'Exited'] as const;
+const CONVICTION_TABS = ["New", "Added", "Reduced", "Exited"] as const;
 type ConvictionTab = (typeof CONVICTION_TABS)[number];
 
-const ACTION_COLORS: Record<string, string> = {
-  'New Position': 'bg-emerald-500/20 text-emerald-400',
-  'Increased': 'bg-emerald-500/20 text-emerald-400',
-  'Added': 'bg-emerald-500/20 text-emerald-400',
-  'Sold': 'bg-red-500/20 text-red-400',
-  'Reduced': 'bg-yellow-500/20 text-yellow-400',
-  'Exited': 'bg-red-500/20 text-red-400',
-};
+const TRADE_FILTERS = ["All", "New Position", "Added", "Reduced", "Exited"] as const;
+type TradeFilter = (typeof TRADE_FILTERS)[number];
 
-const SECTOR_COLORS = [
-  '#00D4FF', '#3DF0A4', '#F6C45F', '#FF4D5E',
-  '#A78BFA', '#F472B6', '#38BDF8',
-];
-
-const RANK_ICONS = ['🥇', '🥈', '🥉'];
-
-const TOP_PERFORMER_FILTERS = [
-  { id: 'YTD', label: 'YTD', desc: 'Year-to-date return', icon: Calendar },
-] as const;
-
-/* ─────────────────── Helpers ─────────────────── */
-
-function getQuarterLabel(): string {
-  const now = new Date();
-  const q = Math.ceil((now.getMonth() + 1) / 3);
-  return `${now.getFullYear()} Q${q}`;
-}
+const RANK_ICONS = ["🥇", "🥈", "🥉"];
 
 /* ─────────────────── Stagger Animations ─────────────────── */
 
@@ -107,7 +95,14 @@ const item = {
   show: { opacity: 1, y: 0, transition: { duration: 0.4 } },
 };
 
-const fetcher = (url: string) => fetch(url).then((res) => res.json());
+const fetcher = async (url: string): Promise<ApiResponse> => {
+  const res = await fetch(url, { cache: "no-store" });
+  const json = (await res.json().catch(() => ({}))) as Partial<ApiResponse>;
+  if (!res.ok) {
+    throw new Error(json.error || `Failed to load 13F filings (HTTP ${res.status})`);
+  }
+  return json as ApiResponse;
+};
 
 export function SuperInvestorsScreen({
   onBack,
@@ -116,18 +111,21 @@ export function SuperInvestorsScreen({
   onBack: () => void;
   onViewProfile: (cik: string) => void;
 }) {
-  const { data, error } = useSWR<ApiResponse>('/api/signals/super-investors', fetcher, { revalidateOnFocus: false });
+  const { data, error, isValidating, mutate } = useSWR<ApiResponse>(
+    "/api/signals/super-investors",
+    fetcher,
+    { revalidateOnFocus: false }
+  );
   const loading = !data && !error;
-  
-  const [searchQuery, setSearchQuery] = useState('');
-  const [activeTab, setActiveTab] = useState<ConvictionTab>('New');
+
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeTab, setActiveTab] = useState<ConvictionTab>("New");
+  const [tradeFilter, setTradeFilter] = useState<TradeFilter>("All");
+  const [showAllTrades, setShowAllTrades] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
-  const [activeFilter, setActiveFilter] = useState<typeof TOP_PERFORMER_FILTERS[number]['id']>('YTD');
-  const [showFilterModal, setShowFilterModal] = useState(false);
 
   useEffect(() => {
-    // Scroll to top when this screen mounts
-    const scrollContainer = document.querySelector('.app-scroll');
+    const scrollContainer = document.querySelector(".app-scroll");
     if (scrollContainer) scrollContainer.scrollTop = 0;
   }, []);
 
@@ -136,26 +134,44 @@ export function SuperInvestorsScreen({
     if (!searchQuery.trim()) return data.investors;
     const q = searchQuery.toLowerCase();
     return data.investors.filter(
-      inv => inv.name.toLowerCase().includes(q) || inv.person.toLowerCase().includes(q)
+      (inv) => inv.name.toLowerCase().includes(q) || inv.person.toLowerCase().includes(q)
     );
   }, [data?.investors, searchQuery]);
 
+  const convictionPlays = data?.convictionPlays;
   const activeConvictionPlays = useMemo(() => {
-    if (!data?.convictionPlays) return [];
-    const key = activeTab.toLowerCase() as keyof typeof data.convictionPlays;
-    return data.convictionPlays[key] || [];
-  }, [data?.convictionPlays, activeTab]);
+    if (!convictionPlays) return [];
+    const key = activeTab.toLowerCase() as keyof ApiResponse["convictionPlays"];
+    return convictionPlays[key] || [];
+  }, [convictionPlays, activeTab]);
+
+  const filteredNotableTrades = useMemo(() => {
+    const trades = data?.notableTrades ?? [];
+    if (tradeFilter === "All") return trades;
+    return trades.filter((t) => t.action === tradeFilter);
+  }, [data?.notableTrades, tradeFilter]);
+
+  const visibleNotableTrades = useMemo(() => {
+    return showAllTrades ? filteredNotableTrades : filteredNotableTrades.slice(0, 6);
+  }, [filteredNotableTrades, showAllTrades]);
 
   const handleInvestorClick = (name: string) => {
-    const investor = data?.investors.find(inv => 
-      inv.person.toLowerCase().includes(name.toLowerCase()) || 
-      name.toLowerCase().includes(inv.person.toLowerCase()) ||
-      inv.name.toLowerCase().includes(name.toLowerCase()) ||
-      name.toLowerCase().includes(inv.name.toLowerCase())
+    const investor = data?.investors.find(
+      (inv) =>
+        inv.person.toLowerCase().includes(name.toLowerCase()) ||
+        name.toLowerCase().includes(inv.person.toLowerCase()) ||
+        inv.name.toLowerCase().includes(name.toLowerCase()) ||
+        name.toLowerCase().includes(inv.name.toLowerCase())
     );
     if (investor?.cik) {
       onViewProfile(investor.cik);
     }
+  };
+
+  const cycleTradeFilter = () => {
+    const idx = TRADE_FILTERS.indexOf(tradeFilter);
+    setTradeFilter(TRADE_FILTERS[(idx + 1) % TRADE_FILTERS.length]);
+    setShowAllTrades(false);
   };
 
   if (loading) {
@@ -164,9 +180,50 @@ export function SuperInvestorsScreen({
         <div className="flex flex-col items-center gap-4">
           <div className="relative">
             <div className="w-12 h-12 rounded-full border-2 border-white/10 border-t-[#00D4FF] animate-spin" />
-            <div className="absolute inset-0 w-12 h-12 rounded-full border-2 border-transparent border-b-emerald-400/40 animate-spin" style={{ animationDirection: 'reverse', animationDuration: '1.5s' }} />
+            <div
+              className="absolute inset-0 w-12 h-12 rounded-full border-2 border-transparent border-b-emerald-400/40 animate-spin"
+              style={{ animationDirection: "reverse", animationDuration: "1.5s" }}
+            />
           </div>
-          <p className="text-white/40 text-sm tracking-wide">Loading super investors...</p>
+          <p className="text-white/40 text-sm tracking-wide">Loading SEC EDGAR 13F filings...</p>
+        </div>
+      </section>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <section className="pb-8 pt-1 space-y-5">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="p-2 rounded-xl hover:bg-white/10 transition-colors"
+          >
+            <ArrowLeft size={20} className="text-white" />
+          </button>
+          <h1 className="text-lg font-black uppercase tracking-[0.1em] text-white">
+            Super Investors
+          </h1>
+        </div>
+
+        <div className="glassy rounded-2xl p-6 text-center space-y-4">
+          <AlertTriangle size={28} className="text-amber-400 mx-auto" />
+          <div className="space-y-1">
+            <h2 className="text-sm font-bold text-white">
+              SEC 13F Filings Unavailable
+            </h2>
+            <p className="text-xs text-white/50">
+              {error?.message || "Unable to fetch super investor holdings from SEC EDGAR right now."}
+            </p>
+          </div>
+          <button
+            onClick={() => mutate()}
+            disabled={isValidating}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#00D4FF]/15 text-[#00D4FF] hover:bg-[#00D4FF]/25 text-xs font-semibold transition-colors disabled:opacity-50"
+          >
+            <RefreshCw size={14} className={isValidating ? "animate-spin" : ""} />
+            {isValidating ? "Retrying..." : "Retry"}
+          </button>
         </div>
       </section>
     );
@@ -205,12 +262,12 @@ export function SuperInvestorsScreen({
         {showInfo && (
           <motion.div
             initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
+            animate={{ opacity: 1, height: "auto" }}
             exit={{ opacity: 0, height: 0 }}
             className="overflow-hidden"
           >
             <div className="glassy rounded-2xl p-4 text-sm text-white/60 leading-relaxed">
-              Track the portfolios and trades of legendary investors via SEC 13F filings. Data sourced from SEC EDGAR and updated quarterly.
+              Track quarterly US equity holdings and quarter-over-quarter position changes directly from official SEC Form 13F-HR filings on SEC EDGAR.
             </div>
           </motion.div>
         )}
@@ -224,11 +281,11 @@ export function SuperInvestorsScreen({
             type="text"
             placeholder="Search super investors..."
             value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
+            onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full bg-white/[0.04] border border-white/[0.08] rounded-2xl pl-11 pr-4 py-3.5 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-[#00D4FF]/40 transition-colors"
           />
         </div>
-        
+
         {/* Search Auto-Suggest Dropdown */}
         <AnimatePresence>
           {searchQuery.trim().length > 0 && (
@@ -244,7 +301,7 @@ export function SuperInvestorsScreen({
                     <button
                       key={inv.cik}
                       onClick={() => {
-                        setSearchQuery('');
+                        setSearchQuery("");
                         onViewProfile(inv.cik);
                       }}
                       className="w-full text-left px-4 py-3 hover:bg-white/[0.05] transition-colors flex items-center justify-between group"
@@ -280,13 +337,16 @@ export function SuperInvestorsScreen({
               key={investor.cik}
               initial={{ opacity: 0, scale: 0.9 }}
               animate={{ opacity: 1, scale: 1 }}
-              transition={{ delay: i * 0.05 }}
+              transition={{ delay: i * 0.03 }}
               onClick={() => onViewProfile(investor.cik)}
               className="flex-shrink-0 w-[200px] glassy rounded-2xl p-4 text-left hover:border-[#00D4FF]/30 transition-all group"
             >
               <div className="flex items-center gap-3 mb-3">
                 <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#00D4FF]/20 to-emerald-400/20 flex items-center justify-center text-[15px] font-bold text-white/90 ring-1 ring-white/10">
-                  {investor.person.split(' ').map(n => n[0]).join('')}
+                  {investor.person
+                    .split(" ")
+                    .map((n) => n[0])
+                    .join("")}
                 </div>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-semibold text-white truncate">{investor.person}</p>
@@ -295,32 +355,42 @@ export function SuperInvestorsScreen({
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-medium text-white/30 uppercase tracking-wider">
-                  {investor.quarter || 'N/A'}
+                  {investor.quarter ?? "No 13F"}
                 </span>
-                <ChevronRight size={14} className="text-white/20 group-hover:text-[#00D4FF]/60 transition-colors" />
+                <ChevronRight
+                  size={14}
+                  className="text-white/20 group-hover:text-[#00D4FF]/60 transition-colors"
+                />
               </div>
             </motion.button>
           ))}
         </div>
       </motion.div>
 
-      {/* ─── Top 3 Conviction Plays ─── */}
+      {/* ─── Top Conviction Plays (SEC 13F Quarter-over-Quarter) ─── */}
       <motion.div variants={item} className="glassy rounded-2xl p-5">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center justify-between mb-1">
           <div className="flex items-center gap-2">
             <Flame size={16} className="text-yellow-500" />
             <h2 className="text-[11px] font-black uppercase tracking-[0.1em] text-white/80">
-              Top 3 Conviction Plays
+              Top 13F Conviction Plays
             </h2>
           </div>
-          <span className="text-[10px] font-medium text-white/30 bg-white/5 px-2.5 py-1 rounded-full">
-            {getQuarterLabel()}
-          </span>
+          {data.reportQuarter && (
+            <span className="text-[10px] font-medium text-white/40 bg-white/5 px-2.5 py-1 rounded-full">
+              {data.reportQuarter}
+            </span>
+          )}
         </div>
+        {data.filersCompared > 0 && data.priorReportDate && data.reportDate && (
+          <p className="text-[10px] text-white/35 mb-4">
+            Across {data.filersCompared} SEC 13F-HR filers ({data.priorReportDate} → {data.reportDate})
+          </p>
+        )}
 
         {/* Tabs */}
         <div className="flex gap-1.5 mb-5 bg-white/[0.03] rounded-xl p-1">
-          {CONVICTION_TABS.map(tab => (
+          {CONVICTION_TABS.map((tab) => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
@@ -346,218 +416,147 @@ export function SuperInvestorsScreen({
             transition={{ duration: 0.2 }}
             className="space-y-3"
           >
-            {activeConvictionPlays.map((play, i) => (
-              <div
-                key={`${play.ticker}-${i}`}
-                className="flex gap-3 items-start p-3 rounded-xl bg-white/[0.02] hover:bg-white/[0.05] transition-colors"
-              >
-                <span className="text-xl mt-0.5 flex-shrink-0">{RANK_ICONS[i] || `#${i + 1}`}</span>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="text-base font-bold text-white">{play.ticker}</span>
-                    <span className="text-xs text-white/40 truncate">{play.company}</span>
-                  </div>
-                  <p className="text-[11px] text-white/50 mb-1.5">
-                    {play.investorCount} investor{play.investorCount !== 1 ? 's' : ''} {activeTab === 'New' ? 'opened new positions' : activeTab === 'Added' ? 'increased positions' : activeTab === 'Reduced' ? 'reduced positions' : 'fully exited'}
-                  </p>
-                  <div className="flex flex-wrap gap-1">
-                    {play.investors.slice(0, 4).map(name => {
-                      const isClickable = !!data?.investors.find(inv => inv.person.includes(name) || name.includes(inv.person));
-                      return (
-                        <button
-                          key={name}
-                          onClick={() => handleInvestorClick(name)}
-                          className={cn(
-                            "text-[9px] px-2 py-0.5 rounded-full font-medium transition-colors",
-                            isClickable ? "bg-[#00D4FF]/10 text-[#00D4FF] hover:bg-[#00D4FF]/20" : "bg-white/[0.06] text-white/50 cursor-default"
-                          )}
-                        >
-                          {name}
-                        </button>
-                      );
-                    })}
-                    {play.investors.length > 4 && (
-                      <span className="text-[9px] px-2 py-0.5 rounded-full bg-white/[0.06] text-white/40">
-                        +{play.investors.length - 4}
+            {activeConvictionPlays.length === 0 ? (
+              <div className="p-4 text-center text-xs text-white/40">
+                No {activeTab.toLowerCase()} positions reported for {data.reportQuarter ?? "this period"}.
+              </div>
+            ) : (
+              activeConvictionPlays.map((play, i) => (
+                <div
+                  key={`${play.cusip}-${i}`}
+                  className="flex gap-3 items-start p-3 rounded-xl bg-white/[0.02] hover:bg-white/[0.05] transition-colors"
+                >
+                  <span className="text-xl mt-0.5 flex-shrink-0">
+                    {RANK_ICONS[i] || `#${i + 1}`}
+                  </span>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className="text-base font-bold text-white truncate">
+                        {play.ticker || play.company}
                       </span>
-                    )}
+                      <span className="text-xs text-white/40 truncate">
+                        {play.ticker ? play.company : `CUSIP ${play.cusip}`}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-white/50 mb-1.5">
+                      {play.investorCount} investor{play.investorCount !== 1 ? "s" : ""}{" "}
+                      {activeTab === "New"
+                        ? "opened new positions"
+                        : activeTab === "Added"
+                          ? "increased positions"
+                          : activeTab === "Reduced"
+                            ? "reduced positions"
+                            : "fully exited"}
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {play.investors.slice(0, 4).map((name) => {
+                        const isClickable = !!data?.investors.find(
+                          (inv) => inv.person.includes(name) || name.includes(inv.person)
+                        );
+                        return (
+                          <button
+                            key={name}
+                            onClick={() => handleInvestorClick(name)}
+                            className={cn(
+                              "text-[9px] px-2 py-0.5 rounded-full font-medium transition-colors",
+                              isClickable
+                                ? "bg-[#00D4FF]/10 text-[#00D4FF] hover:bg-[#00D4FF]/20"
+                                : "bg-white/[0.06] text-white/50 cursor-default"
+                            )}
+                          >
+                            {name}
+                          </button>
+                        );
+                      })}
+                      {play.investors.length > 4 && (
+                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-white/[0.06] text-white/40">
+                          +{play.investors.length - 4}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </motion.div>
         </AnimatePresence>
       </motion.div>
 
-      {/* ─── Top Performing Investors ─── */}
-      {data?.topPerformers && data.topPerformers.length > 0 && (
-        <motion.div variants={item} className="glassy rounded-2xl p-5">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <Crown size={16} className="text-yellow-500" />
-              <h2 className="text-[11px] font-black uppercase tracking-[0.1em] text-white/80">
-                Top Performing Investors
-              </h2>
-            </div>
-            <button
-              onClick={() => setShowFilterModal(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] transition-colors"
-            >
-              <span className="text-[10px] font-bold text-white/80 uppercase">{activeFilter}</span>
-              <Filter size={10} className="text-white/60" />
-            </button>
-          </div>
-          <div className="space-y-2.5">
-            {data.topPerformers.map((perf, i) => {
-              const val = perf.ytdReturn;
-              const isClickable = !!data?.investors.find(inv => inv.person.includes(perf.person) || perf.person.includes(inv.person));
-              return (
-                <button
-                  key={perf.person}
-                  onClick={() => handleInvestorClick(perf.person)}
-                  className={cn(
-                    "w-full flex items-center justify-between p-3 rounded-xl transition-colors",
-                    isClickable ? "bg-white/[0.02] hover:bg-white/[0.05] cursor-pointer" : "bg-white/[0.02] cursor-default"
-                  )}
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="text-sm font-bold text-white/30 w-5 text-center">{i + 1}</span>
-                    <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#00D4FF]/15 to-emerald-400/15 flex items-center justify-center text-[11px] font-bold text-white/80 ring-1 ring-white/[0.06]">
-                      {perf.person.split(' ').map(n => n[0]).join('')}
-                    </div>
-                    <div className="text-left">
-                      <p className={cn("text-sm font-semibold", isClickable ? "text-white hover:text-[#00D4FF]" : "text-white")}>{perf.person}</p>
-                      <p className="text-[10px] text-white/35">{perf.firm}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {val >= 0 ? <TrendingUp size={12} className="text-emerald-400" /> : <TrendingDown size={12} className="text-red-400" />}
-                    <span className={cn("text-sm font-bold", val >= 0 ? "text-emerald-400" : "text-red-400")}>
-                      {val >= 0 ? '+' : ''}{val.toFixed(1)}%
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </motion.div>
-      )}
-
-      {/* ─── Latest Notable Trades ─── */}
+      {/* ─── Latest Notable 13F Moves ─── */}
       {data?.notableTrades && data.notableTrades.length > 0 && (
         <motion.div variants={item} className="p-1 mt-6 mb-2">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <Clock size={16} className="text-white/80" />
               <h2 className="text-[13px] font-medium text-white/90">
-                Latest Notable Trades
+                Latest 13F Position Changes
               </h2>
             </div>
-            <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] transition-colors">
-              <span className="text-[11px] font-semibold text-white">All</span>
+            <button
+              onClick={cycleTradeFilter}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] transition-colors"
+            >
+              <span className="text-[11px] font-semibold text-white">{tradeFilter}</span>
               <Filter size={12} className="text-white/60" />
             </button>
           </div>
           <div className="space-y-3">
-            {data.notableTrades.map((trade, i) => {
-              const isClickable = !!data?.investors.find(inv => inv.person.includes(trade.investor) || trade.investor.includes(inv.person));
-              return (
-                <button
-                  key={`${trade.ticker}-${i}`}
-                  onClick={() => handleInvestorClick(trade.investor)}
-                  className={cn(
-                    "w-full text-left p-4 rounded-xl transition-colors border border-white/[0.04]",
-                    isClickable ? "bg-white/[0.02] hover:bg-white/[0.05] hover:border-white/[0.1] cursor-pointer" : "bg-white/[0.02] cursor-default"
-                  )}
-                >
-                  <div className="flex items-start justify-between mb-2">
-                    <p className={cn("text-[13px] font-medium", isClickable ? "text-white hover:text-[#00D4FF]" : "text-white/90")}>
+            {visibleNotableTrades.map((trade, i) => (
+              <button
+                key={`${trade.cik}-${trade.cusip}-${i}`}
+                onClick={() => onViewProfile(trade.cik)}
+                className="w-full text-left p-4 rounded-xl transition-colors border border-white/[0.04] bg-white/[0.02] hover:bg-white/[0.05] hover:border-white/[0.1] cursor-pointer"
+              >
+                <div className="flex items-start justify-between mb-2">
+                  <div>
+                    <p className="text-[13px] font-medium text-white hover:text-[#00D4FF]">
                       {trade.investor}
                     </p>
-                    <span className={cn(
+                    <p className="text-[10px] text-white/35">
+                      {trade.person} • Filed {trade.filingDate}
+                    </p>
+                  </div>
+                  <span
+                    className={cn(
                       "text-[10px] font-bold uppercase px-2 py-0.5 rounded-md border",
-                      trade.action === 'New Position' ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" : 
-                      trade.action === 'Exited' ? "bg-red-500/10 text-red-400 border-red-500/20" :
-                      "bg-yellow-500/10 text-yellow-400 border-yellow-500/20"
-                    )}>
-                      {trade.action}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <div className="w-5 h-5 rounded bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80">
-                      {trade.ticker.slice(0,1)}
-                    </div>
-                    <span className="text-[13px] font-bold text-white/90">{trade.ticker}</span>
-                  </div>
-                  <div className="flex items-end justify-between mt-2">
-                    <p className="text-[11px] text-white/40">{trade.details}</p>
-                    <p className={cn("text-[13px] font-bold", trade.value.startsWith('+') ? "text-white" : "text-white")}>{trade.value}</p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-          <button className="w-full mt-4 py-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.05] transition-colors text-[13px] font-semibold text-white/80">
-            See More {'>'}
-          </button>
-        </motion.div>
-      )}
-
-      {/* ─── Sector Capital Concentration ─── */}
-      {data?.sectorConcentration && data.sectorConcentration.length > 0 && (
-        <motion.div variants={item} className="glassy rounded-2xl p-5">
-          <div className="flex items-center gap-2 mb-4">
-            <BarChart3 size={16} className="text-[#A78BFA]" />
-            <h2 className="text-[11px] font-black uppercase tracking-[0.1em] text-white/80">
-              Sector Capital Concentration
-            </h2>
-          </div>
-
-          <div className="flex gap-4">
-            {/* Pie chart */}
-            <div className="w-[140px] h-[140px] flex-shrink-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={data.sectorConcentration}
-                    dataKey="value"
-                    nameKey="sector"
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={38}
-                    outerRadius={62}
-                    paddingAngle={3}
-                    cornerRadius={4}
-                    stroke="none"
+                      trade.action === "New Position"
+                        ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                        : trade.action === "Added"
+                          ? "bg-[#00D4FF]/10 text-[#00D4FF] border-[#00D4FF]/20"
+                          : trade.action === "Exited"
+                            ? "bg-red-500/10 text-red-400 border-red-500/20"
+                            : "bg-yellow-500/10 text-yellow-400 border-yellow-500/20"
+                    )}
                   >
-                    {data.sectorConcentration.map((_, i) => (
-                      <Cell key={i} fill={SECTOR_COLORS[i % SECTOR_COLORS.length]} />
-                    ))}
-                  </Pie>
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-
-            {/* Legend */}
-            <div className="flex-1 space-y-1">
-              {data.sectorConcentration.slice(0, 6).map((entry, i) => (
-                <div key={entry.sector} className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <div
-                      className="w-2 h-2 rounded-full flex-shrink-0"
-                      style={{ background: SECTOR_COLORS[i % SECTOR_COLORS.length] }}
-                    />
-                    <span className="text-[10px] text-white/60 truncate max-w-[80px]">
-                      {entry.sector}
-                    </span>
-                  </div>
-                  <span className="text-[10px] font-medium text-white">
-                    {entry.value.toFixed(1)}%
+                    {trade.action}
                   </span>
                 </div>
-              ))}
-            </div>
+                <div className="flex items-center gap-2 mb-2">
+                  <div className="w-5 h-5 rounded bg-white/10 flex items-center justify-center text-[10px] font-bold text-white/80">
+                    {(trade.ticker || trade.company).slice(0, 1)}
+                  </div>
+                  <span className="text-[13px] font-bold text-white/90">
+                    {trade.ticker || trade.company}
+                  </span>
+                  {trade.ticker && (
+                    <span className="text-[11px] text-white/40 truncate">{trade.company}</span>
+                  )}
+                </div>
+                <div className="flex items-end justify-between mt-2 gap-2">
+                  <p className="text-[11px] text-white/45">{trade.details}</p>
+                  <p className="text-[13px] font-bold text-white flex-shrink-0">{trade.value}</p>
+                </div>
+              </button>
+            ))}
           </div>
+          {filteredNotableTrades.length > 6 && (
+            <button
+              onClick={() => setShowAllTrades((prev) => !prev)}
+              className="w-full mt-4 py-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.05] transition-colors text-[13px] font-semibold text-white/80"
+            >
+              {showAllTrades ? "Show Less" : `See More (${filteredNotableTrades.length - 6} more)`}
+            </button>
+          )}
         </motion.div>
       )}
     </motion.section>
