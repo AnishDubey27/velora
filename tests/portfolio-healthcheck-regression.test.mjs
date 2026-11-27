@@ -31,13 +31,16 @@ function calculatePortfolioMetrics(holdings) {
   const analyzed = holdings.map((h) => {
     const shares = Number(h.shares) || 0;
     const purchasePrice = Number(h.purchasePrice) || 0;
-    const currentPrice = Number(h.currentPrice) || purchasePrice;
+    // M8: missing/0 currentPrice is treated as unavailable, NOT defaulted to purchasePrice.
+    // Holdings without live quotes are excluded from live totals (marked at cost only).
+    const hasLiveQuote = Number(h.currentPrice) > 0;
+    const currentPrice = hasLiveQuote ? Number(h.currentPrice) : null;
 
-    const positionValue = shares * currentPrice;
+    const positionValue = hasLiveQuote ? shares * currentPrice : null;
     const positionCost = shares * purchasePrice;
-    const returnDollar = positionValue - positionCost;
-    const returnPercent = positionCost > 0 ? (returnDollar / positionCost) * 100 : 0;
-    const isProfit = returnDollar >= 0;
+    const returnDollar = hasLiveQuote ? positionValue - positionCost : null;
+    const returnPercent = hasLiveQuote && positionCost > 0 ? (returnDollar / positionCost) * 100 : null;
+    const isProfit = hasLiveQuote ? returnDollar >= 0 : null;
 
     return {
       symbol: h.symbol,
@@ -54,7 +57,8 @@ function calculatePortfolioMetrics(holdings) {
   });
 
   for (const item of analyzed) {
-    totalPortfolioValue += item.positionValue;
+    // M8: only count holdings with live quotes in market-value totals
+    if (item.positionValue !== null) totalPortfolioValue += item.positionValue;
     totalCostBasis += item.positionCost;
   }
 

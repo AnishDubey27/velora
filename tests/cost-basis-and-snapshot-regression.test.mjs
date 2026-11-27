@@ -80,12 +80,19 @@ assert.ok(portfolioApiSrc.includes("fetchYahooFallback"), "Portfolio API must fa
 assert.ok(portfolioApiSrc.includes("status: 503"), "Portfolio API must return 503 when all quote providers fail");
 console.log("✓ Test 5 Passed: Dashboard snapshot 5-state machine & API resilience verified");
 
-// 6. AI route no-holdings & unauthenticated directives check
+// 6. AI route auth guard, no-holdings directive & stream guard check
+// H4: unauthenticated /api/ai requests now return HTTP 401 before reaching any directive;
+//     the old "MANDATORY DIRECTIVE FOR UNAUTHENTICATED PORTFOLIO QUERY" text has been
+//     replaced by a Supabase session check that returns {status:401}.
 const aiRouteSrc = fs.readFileSync("app/api/ai/route.ts", "utf8");
 assert.ok(aiRouteSrc.includes("MANDATORY DIRECTIVE FOR EMPTY PORTFOLIO (0 HOLDINGS)"), "Must define explicit 0-holding authenticated no-data path");
-assert.ok(aiRouteSrc.includes("MANDATORY DIRECTIVE FOR UNAUTHENTICATED PORTFOLIO QUERY"), "Must define explicit unauthenticated no-data path");
+// H4 auth guard — route now enforces 401 instead of an in-prompt directive for unauth requests
+assert.ok(aiRouteSrc.includes("status: 401"), "H4: Must enforce HTTP 401 for unauthenticated requests");
+assert.ok(aiRouteSrc.includes("getUser") || aiRouteSrc.includes("createServerClient"), "H4: Must use Supabase session validation");
+// C3 cost-basis-only context injected when live quotes unavailable (not purchasePrice fallback)
+assert.ok(aiRouteSrc.includes("LIVE PRICES UNAVAILABLE") || aiRouteSrc.includes("cost basis only"), "C3: Must inject cost-basis-only context when quotes fail");
 assert.ok(!aiRouteSrc.includes("portfolio vault is locked"), "Must not falsely claim a post-login vault lock exists");
 assert.ok(aiRouteSrc.includes("createCostBasisStreamGuard"), "AI route must enforce server-side cost-basis stream guard");
-console.log("✓ Test 6 Passed: Empty-portfolio & unauthenticated AI directives + stream guard wiring verified");
+console.log("✓ Test 6 Passed: H4 auth guard, C3 cost-basis-only context, and stream guard wiring verified");
 
 console.log("=== All Cost Basis, Snapshot Loading & No-Holdings Regression Tests PASSED ===");
