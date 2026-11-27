@@ -233,7 +233,7 @@ export default function Home() {
     if (skill.inputType === "none") {
       setChatPrompt("");
       setSkillContext({
-        systemPrompt: skill.systemPrompt,
+        skillId: skill.id,
         displayMessage: skill.displayMessage,
         hiddenPrompt: skill.hiddenPrompt,
         suggestions: skill.suggestions,
@@ -260,7 +260,7 @@ export default function Home() {
 
     setChatPrompt("");
     setSkillContext({
-      systemPrompt: selectedSkill.systemPrompt,
+      skillId: selectedSkill.id,
       displayMessage,
       hiddenPrompt,
       suggestions: selectedSkill.suggestions,
@@ -273,9 +273,7 @@ export default function Home() {
 
     setChatPrompt("");
     setSkillContext({
-      systemPrompt:
-        portfolioSkill?.systemPrompt ||
-        "You are a personal financial advisor at Velora. Analyze the user's actual portfolio holdings with care, precision, and a constructive tone.",
+      skillId: portfolioSkill?.id || "portfolio-checkup",
       displayMessage: portfolioSkill?.displayMessage || "Analyze my whole portfolio using Velora",
       hiddenPrompt:
         portfolioSkill?.hiddenPrompt ||
