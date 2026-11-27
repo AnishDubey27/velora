@@ -219,7 +219,16 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
   const { data: news = [] } = useSWR<NewsItem[]>("/api/news", fetcher, { revalidateOnFocus: false });
   const { data: indicators } = useSWR<IndicatorsResponse>("/api/dashboard/indicators", fetcher, { revalidateOnFocus: false });
   const { data: events, error: eventsError } = useSWR<EventsResponse>("/api/dashboard/events", fetcher, { revalidateOnFocus: false });
-  const { data: snapshot } = useSWR<{ title: string; summary: string; updatedAt?: string }>("/api/dashboard/snapshot", fetcher, { revalidateOnFocus: false });
+  const {
+    data: snapshot,
+    error: snapshotError,
+    isLoading: snapshotLoading,
+    mutate: mutateSnapshot,
+  } = useSWR<{ title?: string; summary?: string; updatedAt?: string; error?: string }>(
+    "/api/dashboard/snapshot",
+    fetcher,
+    { revalidateOnFocus: false }
+  );
 
   // Pre-process SWR data where necessary
   const fearGreed = {
@@ -617,10 +626,25 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
     if (scrollContainer) scrollContainer.scrollTop = 0;
   }, []);
 
-  const snapshotTitle = snapshot?.title || (loadTimedOut ? "Markets Processing Data" : "Loading Snapshot...");
-  const snapshotBody = snapshot?.summary || (loadTimedOut ? "Real-time market telemetry synchronized." : "Generating market summary...");
-  const snapshotUpdated = indicators?.asOf ? formatDateTime(indicators.asOf) : null;
-  const snapshotTime = snapshot?.updatedAt ? formatDateTime(snapshot.updatedAt) : snapshotUpdated;
+  const hasValidSnapshot = Boolean(
+    !snapshotError && !snapshot?.error && snapshot?.title && snapshot?.summary
+  );
+  const snapshotStatus: "loading" | "ready" | "error" = hasValidSnapshot
+    ? "ready"
+    : snapshotError || snapshot?.error || (!snapshotLoading && !hasValidSnapshot) || (loadTimedOut && !hasValidSnapshot)
+      ? "error"
+      : "loading";
+  const snapshotErrorMessage =
+    snapshot?.error ||
+    (snapshotError instanceof Error ? snapshotError.message : null) ||
+    (loadTimedOut && !hasValidSnapshot
+      ? "Timed out while generating market snapshot."
+      : "Market snapshot is temporarily unavailable.");
+  const snapshotTime = hasValidSnapshot && snapshot?.updatedAt ? formatDateTime(snapshot.updatedAt) : null;
+  const resolvedSnapshot =
+    hasValidSnapshot && snapshot?.title && snapshot?.summary
+      ? { title: snapshot.title, summary: snapshot.summary, updatedAt: snapshot.updatedAt }
+      : null;
 
   // Build signal card data from authentic sources
   const congressUnavailable = Boolean(congressError || congressDataRaw?.error);
@@ -667,14 +691,68 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
         <div className="absolute top-0 right-0 p-4 opacity-10">
           <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
         </div>
-        <div className="flex items-center gap-2 mb-2">
-          <div className="h-1.5 w-1.5 rounded-full bg-yellow-500" />
-          <p className="text-xs font-semibold text-white/60">
-            Market Snapshot <span className="text-white/30 font-normal mx-1">&bull;</span> <span className="text-white/40 font-normal">Updated {snapshotTime || "now"}</span>
-          </p>
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-2">
+            <div
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                snapshotStatus === "ready"
+                  ? "bg-emerald-400"
+                  : snapshotStatus === "error"
+                    ? "bg-rose-400"
+                    : "bg-yellow-500"
+              )}
+            />
+            <p className="text-xs font-semibold text-white/60">
+              Market Snapshot
+              {snapshotStatus === "ready" && snapshotTime && (
+                <>
+                  {" "}
+                  <span className="text-white/30 font-normal mx-1">&bull;</span>{" "}
+                  <span className="text-white/40 font-normal">Updated {snapshotTime}</span>
+                </>
+              )}
+              {snapshotStatus === "error" && (
+                <>
+                  {" "}
+                  <span className="text-white/30 font-normal mx-1">&bull;</span>{" "}
+                  <span className="text-rose-300 font-normal">Unavailable</span>
+                </>
+              )}
+            </p>
+          </div>
+          {snapshotStatus === "error" && (
+            <button
+              type="button"
+              onClick={() => mutateSnapshot()}
+              className="relative z-10 inline-flex items-center rounded-full border border-white/15 bg-white/[0.06] px-3 py-1 text-xs font-semibold text-white hover:bg-white/[0.12] transition cursor-pointer"
+            >
+              Retry
+            </button>
+          )}
         </div>
-        <h2 className="text-[20px] leading-[1.15] font-bold text-white mt-3 mb-2">{snapshotTitle}</h2>
-        <p className="text-[14px] leading-relaxed text-white/70">{snapshotBody}</p>
+
+        {snapshotStatus === "loading" ? (
+          <div data-testid="market-snapshot-loading" className="space-y-2.5 mt-3 animate-pulse">
+            <div className="h-6 w-2/3 rounded bg-white/15" />
+            <div className="h-4 w-full rounded bg-white/10" />
+            <div className="h-4 w-4/5 rounded bg-white/10" />
+          </div>
+        ) : snapshotStatus === "error" ? (
+          <div data-testid="market-snapshot-error" className="mt-3">
+            <h2 className="text-[20px] leading-[1.15] font-bold text-white mb-2">
+              Unable to load market snapshot
+            </h2>
+            <p className="text-[14px] leading-relaxed text-white/65">{snapshotErrorMessage}</p>
+          </div>
+        ) : (
+          <div data-testid="market-snapshot-ready">
+            <h2 className="text-[20px] leading-[1.15] font-bold text-white mt-3 mb-2">
+              {resolvedSnapshot?.title}
+            </h2>
+            <p className="text-[14px] leading-relaxed text-white/70">{resolvedSnapshot?.summary}</p>
+          </div>
+        )}
       </div>
 
       {/* Beautiful UI Insight Carousel Cards */}
@@ -688,7 +766,10 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
         indicators={indicators}
         fearGreed={fearGreed}
         vix={vix}
-        snapshot={snapshot}
+        snapshot={resolvedSnapshot}
+        snapshotStatus={snapshotStatus}
+        snapshotError={snapshotStatus === "error" ? snapshotErrorMessage : null}
+        onRetrySnapshot={() => mutateSnapshot()}
         onSelectStock={onViewStock}
       />
 

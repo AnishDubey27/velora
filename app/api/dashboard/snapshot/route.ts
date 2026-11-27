@@ -12,9 +12,16 @@ export async function GET(request: Request) {
   const marketauxKey = getEnv('MARKETAUX_API_KEY');
   const nvidiaKey = getEnv('NVIDIA_API_KEY');
 
-  if (!marketauxKey || !nvidiaKey) {
+  if (!nvidiaKey) {
     return NextResponse.json(
-      { title: "Market API Keys Missing", summary: "Please configure MarketAux and NVIDIA keys." },
+      { error: "NVIDIA_API_KEY is not configured for market snapshot synthesis." },
+      { status: 500 }
+    );
+  }
+
+  if (!isTavilyConfigured() && !marketauxKey) {
+    return NextResponse.json(
+      { error: "Market news provider keys (Tavily or MarketAux) are not configured." },
       { status: 500 }
     );
   }
@@ -39,12 +46,16 @@ export async function GET(request: Request) {
           tavilyAnswer = tavilyData.answer || "";
         }
       } catch (tavilyErr) {
-        console.error("Tavily snapshot search failed, falling back to MarketAux:", tavilyErr);
+        console.error("[/api/dashboard/snapshot] Tavily snapshot search failed, falling back to MarketAux:", tavilyErr);
       }
     }
 
     // 2. Fallback to MarketAux if Tavily didn't produce results
     if (!context) {
+      if (!marketauxKey) {
+        throw new Error("Tavily returned no results and MARKETAUX_API_KEY is not configured");
+      }
+
       const newsParams = new URLSearchParams({
         symbols: "NVDA,MSFT,AAPL,TSLA,SPY",
         filter_entities: "true",
@@ -53,16 +64,25 @@ export async function GET(request: Request) {
         language: "en",
         countries: "us"
       });
-      
-      const newsRes = await fetch(`https://api.marketaux.com/v1/news/all?${newsParams.toString()}`);
+
+      const newsRes = await fetch(`https://api.marketaux.com/v1/news/all?${newsParams.toString()}`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      });
+
+      if (!newsRes.ok) {
+        throw new Error(`MarketAux API failed: HTTP ${newsRes.status}`);
+      }
+
       const newsData = await newsRes.json();
       const articles = Array.isArray(newsData?.data) ? newsData.data : [];
-      
+
       if (articles.length === 0) {
-        return NextResponse.json({
-          title: "Markets Quiet",
-          summary: "No significant news at this moment. Waiting for new data..."
-        });
+        console.warn("[/api/dashboard/snapshot] No news articles returned from Tavily or MarketAux");
+        return NextResponse.json(
+          { error: "Market news is currently unavailable to generate a snapshot." },
+          { status: 503 }
+        );
       }
 
       context = articles.map((a: any) => `- ${a.title}: ${a.description}`).join("\n");
@@ -123,29 +143,47 @@ export async function GET(request: Request) {
     
     // Clean up potential markdown formatting
     const cleanedText = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
-    
-    let parsed: any;
+    const jsonMatch = cleanedText.match(/\{[\s\S]*\}/);
+    const jsonPayload = jsonMatch ? jsonMatch[0] : cleanedText;
+
+    let parsed: { title?: unknown; summary?: unknown };
     try {
-      parsed = JSON.parse(cleanedText);
-    } catch {
-      // Fallback if parsing fails
-      parsed = {
-        title: "Markets Reacting to Recent News",
-        summary: cleanedText.slice(0, 150) + "..."
-      };
+      parsed = JSON.parse(jsonPayload);
+    } catch (parseErr) {
+      console.error("[/api/dashboard/snapshot] Failed to parse AI snapshot JSON:", parseErr, {
+        preview: cleanedText.slice(0, 200),
+      });
+      return NextResponse.json(
+        { error: "Failed to synthesize structured market snapshot." },
+        { status: 503 }
+      );
+    }
+
+    const title = typeof parsed?.title === "string" ? parsed.title.trim() : "";
+    const summary = typeof parsed?.summary === "string" ? parsed.summary.trim() : "";
+
+    if (!title || !summary) {
+      console.error("[/api/dashboard/snapshot] AI snapshot missing required title or summary", {
+        hasTitle: Boolean(title),
+        hasSummary: Boolean(summary),
+      });
+      return NextResponse.json(
+        { error: "Market snapshot synthesis returned incomplete data." },
+        { status: 503 }
+      );
     }
 
     return NextResponse.json({
-      title: parsed.title || "Markets Active",
-      summary: parsed.summary || "Various sectors are seeing movement today.",
+      title,
+      summary,
       updatedAt: new Date().toISOString()
     });
 
   } catch (error) {
-    console.error("Failed to generate market snapshot:", error);
-    return NextResponse.json({
-      title: "Markets Processing Data",
-      summary: "Currently analyzing the latest market movements. Check back shortly."
-    });
+    console.error("[/api/dashboard/snapshot] Failed to generate market snapshot:", error);
+    return NextResponse.json(
+      { error: "Market snapshot is temporarily unavailable." },
+      { status: 503 }
+    );
   }
 }

@@ -49,7 +49,10 @@ export type BuiInsightCardsProps = {
     title: string;
     summary: string;
     updatedAt?: string;
-  };
+  } | null;
+  snapshotStatus?: "loading" | "ready" | "error";
+  snapshotError?: string | null;
+  onRetrySnapshot?: () => void;
   className?: string;
   onSelectStock?: (symbol: string) => void;
 };
@@ -203,10 +206,16 @@ export function BuiInsightCards({
   fearGreed,
   vix,
   snapshot,
+  snapshotStatus,
+  snapshotError,
+  onRetrySnapshot,
   className,
   onSelectStock,
 }: BuiInsightCardsProps) {
   const [currentPage, setCurrentPage] = useState(0);
+
+  const resolvedSnapshotStatus: "loading" | "ready" | "error" =
+    snapshotStatus ?? (snapshot?.title && snapshot?.summary ? "ready" : "loading");
 
   // Resolve explicit portfolio state — strictly figure-free during loading,
   // honest empty/unauthenticated/error states instead of endless skeleton.
@@ -219,8 +228,10 @@ export function BuiInsightCards({
   const dayChangePct = portfolio?.dayChangePercent ?? 0;
   const isPortfolioProfit = allTimePct >= 0;
 
-  const sp500Change = indicators?.sp500?.changePercent ?? 0;
-  const btcChange = indicators?.bitcoin?.changePercent ?? 0;
+  const sp500Price = typeof indicators?.sp500?.price === "number" ? indicators.sp500.price : null;
+  const btcPrice = typeof indicators?.bitcoin?.price === "number" ? indicators.bitcoin.price : null;
+  const sp500Change = typeof indicators?.sp500?.changePercent === "number" ? indicators.sp500.changePercent : null;
+  const btcChange = typeof indicators?.bitcoin?.changePercent === "number" ? indicators.bitcoin.changePercent : null;
 
   // Generate SVG curves with real base values for tooltips
   const portfolioPoints = useMemo(
@@ -228,12 +239,18 @@ export function BuiInsightCards({
     [isPortfolioProfit, totalVal]
   );
   const sp500Points = useMemo(
-    () => generateSvgPoints(sp500Change >= 0 ? "up" : "down", 280, 70, indicators?.sp500?.price || 7561.67),
-    [sp500Change, indicators?.sp500?.price]
+    () =>
+      sp500Price !== null
+        ? generateSvgPoints((sp500Change ?? 0) >= 0 ? "up" : "down", 280, 70, sp500Price)
+        : null,
+    [sp500Change, sp500Price]
   );
   const btcPoints = useMemo(
-    () => generateSvgPoints(btcChange >= 0 ? "up" : "down", 280, 70, indicators?.bitcoin?.price || 91200),
-    [btcChange, indicators?.bitcoin?.price]
+    () =>
+      btcPrice !== null
+        ? generateSvgPoints((btcChange ?? 0) >= 0 ? "up" : "down", 280, 70, btcPrice)
+        : null,
+    [btcChange, btcPrice]
   );
 
   const renderPortfolioSnapshotContent = () => {
@@ -480,22 +497,32 @@ export function BuiInsightCards({
                 <span
                   className={cn(
                     "text-[11px] font-mono font-bold px-1.5 py-0.5 rounded",
-                    sp500Change >= 0 ? "bg-emerald-500/20 text-emerald-400" : "bg-rose-500/20 text-rose-400"
+                    sp500Change === null
+                      ? "bg-white/5 text-white/40"
+                      : sp500Change >= 0
+                        ? "bg-emerald-500/20 text-emerald-400"
+                        : "bg-rose-500/20 text-rose-400"
                   )}
                 >
-                  {sp500Change >= 0 ? "+" : ""}{sp500Change.toFixed(2)}%
+                  {sp500Change === null ? "—" : `${sp500Change >= 0 ? "+" : ""}${sp500Change.toFixed(2)}%`}
                 </span>
               </div>
               <p className="text-base font-mono font-bold text-white mt-1">
-                {indicators?.sp500?.price ? `$${indicators.sp500.price.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
+                {sp500Price !== null ? `$${sp500Price.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
               </p>
               {/* Scrubbable SVG Sparkline */}
               <div className="mt-2">
-                <ScrubbableSparkline
-                  points={sp500Points.points}
-                  color={sp500Change >= 0 ? "#10B981" : "#F43F5E"}
-                  formatValue={(val) => `$${val.toFixed(2)}`}
-                />
+                {sp500Points ? (
+                  <ScrubbableSparkline
+                    points={sp500Points.points}
+                    color={(sp500Change ?? 0) >= 0 ? "#10B981" : "#F43F5E"}
+                    formatValue={(val) => `$${val.toFixed(2)}`}
+                  />
+                ) : (
+                  <div className="h-16 flex items-center text-[11px] text-white/40">
+                    Index quote unavailable
+                  </div>
+                )}
               </div>
             </div>
 
@@ -506,22 +533,32 @@ export function BuiInsightCards({
                 <span
                   className={cn(
                     "text-[11px] font-mono font-bold px-1.5 py-0.5 rounded",
-                    btcChange >= 0 ? "bg-emerald-500/20 text-emerald-400" : "bg-rose-500/20 text-rose-400"
+                    btcChange === null
+                      ? "bg-white/5 text-white/40"
+                      : btcChange >= 0
+                        ? "bg-emerald-500/20 text-emerald-400"
+                        : "bg-rose-500/20 text-rose-400"
                   )}
                 >
-                  {btcChange >= 0 ? "+" : ""}{btcChange.toFixed(2)}%
+                  {btcChange === null ? "—" : `${btcChange >= 0 ? "+" : ""}${btcChange.toFixed(2)}%`}
                 </span>
               </div>
               <p className="text-base font-mono font-bold text-white mt-1">
-                {indicators?.bitcoin?.price ? `$${indicators.bitcoin.price.toLocaleString("en-US", { maximumFractionDigits: 0 })}` : "—"}
+                {btcPrice !== null ? `$${btcPrice.toLocaleString("en-US", { maximumFractionDigits: 0 })}` : "—"}
               </p>
               {/* Scrubbable SVG Sparkline */}
               <div className="mt-2">
-                <ScrubbableSparkline
-                  points={btcPoints.points}
-                  color={btcChange >= 0 ? "#10B981" : "#F43F5E"}
-                  formatValue={(val) => `$${Math.round(val).toLocaleString()}`}
-                />
+                {btcPoints ? (
+                  <ScrubbableSparkline
+                    points={btcPoints.points}
+                    color={(btcChange ?? 0) >= 0 ? "#10B981" : "#F43F5E"}
+                    formatValue={(val) => `$${Math.round(val).toLocaleString()}`}
+                  />
+                ) : (
+                  <div className="h-16 flex items-center text-[11px] text-white/40">
+                    Crypto quote unavailable
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -532,7 +569,7 @@ export function BuiInsightCards({
               Fear & Greed Index: <strong className="text-white">{fearGreed?.value ?? 50} ({fearGreed?.classification || "Neutral"})</strong>
             </span>
             <span className="font-mono text-[11px] text-white/50">
-              VIX: <strong className="text-cyan-300">{vix !== null && vix !== undefined ? vix.toFixed(2) : "15.20"}</strong>
+              VIX: <strong className="text-cyan-300">{typeof vix === "number" ? vix.toFixed(2) : "Unavailable"}</strong>
             </span>
           </div>
         </div>
@@ -547,26 +584,78 @@ export function BuiInsightCards({
       badge: "Real-time AI",
       content: (
         <div className="space-y-3">
-          <div className="p-3.5 rounded-xl bg-gradient-to-br from-vel-teal/10 via-cyan-500/5 to-transparent border border-vel-teal/20">
-            <div className="flex items-center gap-2 mb-1.5">
-              <Sparkles size={14} className="text-vel-teal animate-pulse" />
-              <span className="text-xs font-bold text-teal-300 uppercase tracking-wider">
-                {snapshot?.title || "Executive Market Brief"}
-              </span>
+          {resolvedSnapshotStatus === "loading" ? (
+            <div
+              data-testid="ai-snapshot-skeleton"
+              className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-2 animate-pulse"
+            >
+              <div className="h-3 w-36 bg-white/15 rounded" />
+              <div className="h-3.5 w-full bg-white/10 rounded" />
+              <div className="h-3.5 w-5/6 bg-white/10 rounded" />
             </div>
-            <p className="text-xs md:text-[13px] text-white/80 leading-relaxed line-clamp-4">
-              {snapshot?.summary || "Global indices display robust rotation. Momentum in mega-cap technology remains supported by liquidity tailwinds and earnings revision stability."}
-            </p>
-          </div>
+          ) : resolvedSnapshotStatus === "error" || !snapshot?.title || !snapshot?.summary ? (
+            <div
+              data-testid="ai-snapshot-error"
+              className="p-3.5 rounded-xl bg-rose-500/[0.06] border border-rose-500/20 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-rose-300">
+                  <AlertCircle size={14} />
+                  <span className="text-xs font-bold uppercase tracking-wider">
+                    Unable to load market intelligence
+                  </span>
+                </div>
+                {onRetrySnapshot && (
+                  <button
+                    type="button"
+                    onClick={onRetrySnapshot}
+                    className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/[0.12] transition cursor-pointer"
+                  >
+                    <RotateCcw size={11} /> Retry
+                  </button>
+                )}
+              </div>
+              <p className="text-xs text-white/60">
+                {snapshotError || "Market snapshot is temporarily unavailable."}
+              </p>
+            </div>
+          ) : (
+            <div
+              data-testid="ai-snapshot-ready"
+              className="p-3.5 rounded-xl bg-gradient-to-br from-vel-teal/10 via-cyan-500/5 to-transparent border border-vel-teal/20"
+            >
+              <div className="flex items-center gap-2 mb-1.5">
+                <Sparkles size={14} className="text-vel-teal animate-pulse" />
+                <span className="text-xs font-bold text-teal-300 uppercase tracking-wider">
+                  {snapshot.title}
+                </span>
+              </div>
+              <p className="text-xs md:text-[13px] text-white/80 leading-relaxed line-clamp-4">
+                {snapshot.summary}
+              </p>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="p-2.5 rounded-lg bg-white/[0.02] border border-white/5">
               <span className="text-white/40 block text-[10px] uppercase font-semibold">Regime State</span>
-              <span className="text-white font-medium mt-0.5 block">Equity Expansion</span>
+              <span className="text-white font-medium mt-0.5 block">
+                {typeof indicators?.sp500?.changePercent === "number"
+                  ? indicators.sp500.changePercent >= 0
+                    ? "Equity Expansion"
+                    : "Volatility Consolidation"
+                  : "Unavailable"}
+              </span>
             </div>
             <div className="p-2.5 rounded-lg bg-white/[0.02] border border-white/5">
               <span className="text-white/40 block text-[10px] uppercase font-semibold">Hedging Sentiment</span>
-              <span className="text-teal-400 font-medium mt-0.5 block">Subdued Volatility</span>
+              <span className="text-teal-400 font-medium mt-0.5 block">
+                {typeof vix === "number"
+                  ? vix < 20
+                    ? "Subdued Volatility"
+                    : "Elevated Volatility"
+                  : "Unavailable"}
+              </span>
             </div>
           </div>
         </div>
