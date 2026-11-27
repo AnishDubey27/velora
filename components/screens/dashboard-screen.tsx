@@ -345,6 +345,8 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
       let totalValue = 0;
       let dayChangeValue = 0;
       let totalCost = 0;
+      let pricedHoldingsCount = 0;
+      const unavailableSymbols: string[] = [];
       let topWinner: any = null;
       let topLoser: any = null;
 
@@ -352,14 +354,30 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
         const shares = Number(h.shares) || 0;
         const purchasePrice = Number(h.purchase_price) || 0;
         const sym = String(h.symbol || "").toUpperCase();
-        const quote = quotes[sym] || quotes[h.symbol] || { price: purchasePrice, change: 0, changePercent: 0 };
-        const livePrice = typeof quote.price === "number" && quote.price > 0 ? quote.price : purchasePrice;
+        const quote = quotes[sym] || quotes[h.symbol];
+        const hasLiveQuote = Boolean(
+          quote &&
+            quote.source !== "unavailable" &&
+            typeof quote.price === "number" &&
+            Number.isFinite(quote.price) &&
+            quote.price > 0
+        );
+
+        if (!hasLiveQuote) {
+          if (sym && !unavailableSymbols.includes(sym)) {
+            unavailableSymbols.push(sym);
+          }
+          continue;
+        }
+
+        const livePrice = Number(quote.price);
         const value = shares * livePrice;
         const costBasis = shares * purchasePrice;
         const totalReturn = value - costBasis;
         const totalReturnPercent = costBasis > 0 ? (totalReturn / costBasis) * 100 : 0;
         const dayChange = shares * (Number(quote.change) || 0);
 
+        pricedHoldingsCount += 1;
         totalValue += value;
         dayChangeValue += dayChange;
         totalCost += costBasis;
@@ -370,6 +388,13 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
         if (!topLoser || totalReturnPercent < topLoser.returnPercent) {
           topLoser = { symbol: sym, returnPercent: totalReturnPercent, dollarGain: totalReturn };
         }
+      }
+
+      if (pricedHoldingsCount === 0) {
+        setPortfolioStats(null);
+        setPortfolioError("Live market quotes are unavailable for your holdings right now. Tap Retry to try again.");
+        setPortfolioStatus("error");
+        return;
       }
 
       const prevTotalValue = totalValue - dayChangeValue;
@@ -386,6 +411,10 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
         topWinner,
         topLoser,
         holdingsCount: holdings.length,
+        pricedHoldingsCount,
+        partial: Boolean(quotesData?.partial) || unavailableSymbols.length > 0,
+        unavailableSymbols,
+        fetchedAt: typeof quotesData?.fetchedAt === "string" ? quotesData.fetchedAt : undefined,
       });
       setPortfolioStatus("ready");
     } catch (e: any) {

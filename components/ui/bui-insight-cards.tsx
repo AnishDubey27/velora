@@ -23,6 +23,10 @@ export type PortfolioSnapshotData = {
   topWinner?: { symbol: string; returnPercent: number; dollarGain: number } | null;
   topLoser?: { symbol: string; returnPercent: number; dollarGain: number } | null;
   holdingsCount?: number;
+  pricedHoldingsCount?: number;
+  partial?: boolean;
+  unavailableSymbols?: string[];
+  fetchedAt?: string;
 };
 
 export type BuiInsightCardsProps = {
@@ -347,6 +351,18 @@ export function BuiInsightCards({
       );
     }
 
+    const hasPartialQuotes = Boolean(
+      portfolio.partial || (portfolio.unavailableSymbols && portfolio.unavailableSymbols.length > 0)
+    );
+    const formattedFetchedAt = portfolio.fetchedAt
+      ? (() => {
+          const d = new Date(portfolio.fetchedAt);
+          return Number.isNaN(d.getTime())
+            ? null
+            : d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+        })()
+      : null;
+
     return (
       <div className="space-y-3.5" data-testid="portfolio-snapshot-ready">
         {/* Header Stats */}
@@ -358,6 +374,11 @@ export function BuiInsightCards({
             <p className="text-xl md:text-2xl font-mono font-bold text-white mt-0.5">
               {formatCurrency(totalVal)}
             </p>
+            {formattedFetchedAt && (
+              <p className="text-[10px] text-white/40 mt-0.5">
+                Live quotes · {formattedFetchedAt}
+              </p>
+            )}
           </div>
           <div className="text-right space-y-1">
             <span
@@ -376,6 +397,19 @@ export function BuiInsightCards({
             </p>
           </div>
         </div>
+
+        {hasPartialQuotes && (
+          <div
+            data-testid="portfolio-snapshot-partial"
+            className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200 flex items-center justify-between gap-2"
+          >
+            <span>
+              Partial quotes: {portfolio.unavailableSymbols?.length
+                ? `${portfolio.unavailableSymbols.join(", ")} excluded (live price unavailable)`
+                : "some holdings excluded (live price unavailable)"}
+            </span>
+          </div>
+        )}
 
         {/* Interactive Scrubbable Equity Sparkline */}
         <div className="rounded-xl bg-white/[0.02] border border-white/5 p-2.5">
