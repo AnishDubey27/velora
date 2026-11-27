@@ -34,6 +34,33 @@ export function StockProfileTab({ symbol, currencySymbol = "$" }: { symbol: stri
   const analyst = analystRatings?.[0];
   const companyProfile = profile;
 
+  const marketCap =
+    typeof companyProfile?.marketCapitalization === "number" && Number.isFinite(companyProfile.marketCapitalization) && companyProfile.marketCapitalization > 0
+      ? companyProfile.marketCapitalization
+      : typeof stats?.marketCap === "number" && Number.isFinite(stats.marketCap) && stats.marketCap > 0
+      ? stats.marketCap
+      : null;
+
+  const sharesOutstanding =
+    typeof companyProfile?.shareOutstanding === "number" && Number.isFinite(companyProfile.shareOutstanding) && companyProfile.shareOutstanding > 0
+      ? companyProfile.shareOutstanding
+      : null;
+
+  const epsDisplay =
+    typeof stats?.eps === "number" && Number.isFinite(stats.eps)
+      ? `${stats.eps < 0 ? "-" : ""}${currencySymbol}${Math.abs(stats.eps).toFixed(2)}`
+      : "-";
+
+  const betaDisplay =
+    typeof stats?.beta === "number" && Number.isFinite(stats.beta)
+      ? stats.beta.toFixed(2)
+      : "-";
+
+  const avgVolumeDisplay =
+    typeof stats?.avgVolume === "number" && Number.isFinite(stats.avgVolume) && stats.avgVolume > 0
+      ? formatLargeNumber(stats.avgVolume, "")
+      : "-";
+
   const chartData = useMemo(() => {
     if (!Array.isArray(incomeStatement) || incomeStatement.length === 0) return [];
     // API returns latest first, we want oldest first for chart
@@ -62,13 +89,13 @@ export function StockProfileTab({ symbol, currencySymbol = "$" }: { symbol: stri
           </div>
         ) : (
           <div className="flex flex-col text-sm">
-            <StatRow label="Market Cap" value={companyProfile?.marketCapitalization ? formatLargeNumber(companyProfile.marketCapitalization, currencySymbol) : "-"} />
-            <StatRow label="Outstanding Shares" value={companyProfile?.shareOutstanding ? formatLargeNumber(companyProfile.shareOutstanding, "") : "-"} />
-            <StatRow label="EPS (TTM)" value={`${currencySymbol}${stats?.eps?.toFixed(2) || "-"}`} />
-            <StatRow label="Beta" value={stats?.beta?.toFixed(2) || "-"} />
+            <StatRow label="Market Cap" value={marketCap !== null ? formatLargeNumber(marketCap, currencySymbol) : "-"} />
+            <StatRow label="Outstanding Shares" value={sharesOutstanding !== null ? formatLargeNumber(sharesOutstanding, "") : "-"} />
+            <StatRow label="EPS (TTM)" value={epsDisplay} />
+            <StatRow label="Beta" value={betaDisplay} />
             <StatRow label="52 Week Range" value={stats?.weekRange52 || "-"} />
-            <StatRow label="Dividend Yield" value={stats?.dividendYield ? (stats.dividendYield * 100).toFixed(2) + "%" : "-"} />
-            <StatRow label="Average Volume" value={formatLargeNumber(stats?.avgVolume || 0, "")} border={false} />
+            <StatRow label="Dividend Yield" value={typeof stats?.dividendYield === "number" && Number.isFinite(stats.dividendYield) && stats.dividendYield > 0 ? (stats.dividendYield * 100).toFixed(2) + "%" : "-"} />
+            <StatRow label="Average Volume" value={avgVolumeDisplay} border={false} />
           </div>
         )}
       </section>

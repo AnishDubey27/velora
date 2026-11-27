@@ -8,12 +8,69 @@ function isIndianExchangeSymbol(symbol: string) {
   return /\.(NS|BO)$/i.test(symbol);
 }
 
+function finiteNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function positiveFinite(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function extractTimeseriesValue(
+  timeseriesResult: any[],
+  type: string,
+  expectedCurrency?: string | null,
+  positiveOnly: boolean = false
+): number | null {
+  const series = timeseriesResult.find((item) => item?.meta?.type?.[0] === type);
+  if (!series) return null;
+  const entries: any[] = Array.isArray(series[type]) ? series[type] : [];
+  const metaCurrency = typeof series?.meta?.currencyCode === "string" ? series.meta.currencyCode : null;
+
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (!entry) continue;
+    const raw = entry?.reportedValue?.raw ?? entry?.dataValue;
+    const parsed = positiveOnly ? positiveFinite(raw) : finiteNumber(raw);
+    if (parsed === null) continue;
+    const entryCurrency = typeof entry?.currencyCode === "string" ? entry.currencyCode : metaCurrency;
+    if (expectedCurrency && entryCurrency && entryCurrency !== expectedCurrency) {
+      return null;
+    }
+    return parsed;
+  }
+  return null;
+}
+
+async function fetchYahooQuoteTimeseries(symbol: string): Promise<any[]> {
+  const now = Math.floor(Date.now() / 1000);
+  const start = now - 86400 * 500;
+  const types = "trailingMarketCap%2CtrailingPeRatio%2CtrailingDilutedEPS%2CtrailingBasicEPS";
+  const url = `https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(symbol)}?type=${types}&period1=${start}&period2=${now}`;
+  try {
+    const res = await fetch(url, {
+      cache: "no-store",
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return [];
+    const json = await res.json();
+    return Array.isArray(json?.timeseries?.result) ? json.timeseries.result : [];
+  } catch (err) {
+    console.error(`[stock/quote] Yahoo timeseries fetch failed for ${symbol}:`, err);
+    return [];
+  }
+}
+
 async function getYahooQuote(symbol: string) {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=5d`;
-  const res = await fetch(url, {
-    cache: "no-store",
-    headers: { "User-Agent": "Mozilla/5.0" },
-  });
+  const [res, timeseriesResult] = await Promise.all([
+    fetch(url, {
+      cache: "no-store",
+      headers: { "User-Agent": "Mozilla/5.0" },
+    }),
+    fetchYahooQuoteTimeseries(symbol),
+  ]);
 
   if (!res.ok) throw new Error(`Yahoo chart request failed: ${res.status}`);
 
@@ -30,16 +87,25 @@ async function getYahooQuote(symbol: string) {
   const lows: (number | null)[] = quote.low || [];
   const volumes: (number | null)[] = quote.volume || [];
 
-  // Find the latest valid index
-  let latestIndex = -1;
-  for (let i = closes.length - 1; i >= 0; i--) {
-    if (closes[i] != null) { latestIndex = i; break; }
+  const validCloseIndices: number[] = [];
+  for (let i = 0; i < closes.length; i++) {
+    if (closes[i] != null) validCloseIndices.push(i);
   }
+  const latestIndex = validCloseIndices.length > 0 ? validCloseIndices[validCloseIndices.length - 1] : -1;
 
-  const price = meta.regularMarketPrice || (latestIndex >= 0 ? closes[latestIndex] : 0) || 0;
-  const previousClose = meta.previousClose || meta.chartPreviousClose || 0;
-  const change = previousClose ? price - previousClose : 0;
-  const changesPercentage = previousClose ? (change / previousClose) * 100 : 0;
+  const price =
+    positiveFinite(meta.regularMarketPrice) ??
+    (latestIndex >= 0 ? positiveFinite(closes[latestIndex]) : null);
+  if (price === null) throw new Error(`Yahoo quote missing valid price for ${symbol}`);
+
+  const priorCloseIdx = validCloseIndices.length >= 2 ? validCloseIndices[validCloseIndices.length - 2] : -1;
+  const previousClose =
+    positiveFinite(meta.previousClose) ??
+    (priorCloseIdx >= 0 ? positiveFinite(closes[priorCloseIdx]) : null) ??
+    positiveFinite(meta.chartPreviousClose);
+  const change = previousClose !== null ? price - previousClose : 0;
+  const changesPercentage = previousClose !== null && previousClose > 0 ? (change / previousClose) * 100 : 0;
+  const tradingCurrency = typeof meta.currency === "string" && meta.currency ? meta.currency : "USD";
 
   return {
     symbol: symbol.toUpperCase(),
@@ -47,19 +113,23 @@ async function getYahooQuote(symbol: string) {
     price,
     change,
     changesPercentage,
-    dayLow: meta.regularMarketDayLow || (latestIndex >= 0 ? lows[latestIndex] : 0) || 0,
-    dayHigh: meta.regularMarketDayHigh || (latestIndex >= 0 ? highs[latestIndex] : 0) || 0,
-    yearLow: meta.fiftyTwoWeekLow || 0,
-    yearHigh: meta.fiftyTwoWeekHigh || 0,
-    volume: meta.regularMarketVolume || (latestIndex >= 0 ? volumes[latestIndex] : 0) || 0,
-    avgVolume: 0,
-    marketCap: 0,
-    pe: 0,
-    eps: 0,
-    open: meta.regularMarketOpen || (latestIndex >= 0 ? opens[latestIndex] : 0) || 0,
+    dayLow: positiveFinite(meta.regularMarketDayLow) ?? (latestIndex >= 0 ? positiveFinite(lows[latestIndex]) : null),
+    dayHigh: positiveFinite(meta.regularMarketDayHigh) ?? (latestIndex >= 0 ? positiveFinite(highs[latestIndex]) : null),
+    yearLow: positiveFinite(meta.fiftyTwoWeekLow),
+    yearHigh: positiveFinite(meta.fiftyTwoWeekHigh),
+    volume: positiveFinite(meta.regularMarketVolume) ?? (latestIndex >= 0 ? positiveFinite(volumes[latestIndex]) : null),
+    avgVolume: positiveFinite(meta.averageDailyVolume3Month),
+    marketCap:
+      extractTimeseriesValue(timeseriesResult, "trailingMarketCap", tradingCurrency, true) ??
+      positiveFinite(meta.marketCap),
+    pe: extractTimeseriesValue(timeseriesResult, "trailingPeRatio", null, true),
+    eps:
+      extractTimeseriesValue(timeseriesResult, "trailingDilutedEPS", tradingCurrency) ??
+      extractTimeseriesValue(timeseriesResult, "trailingBasicEPS", tradingCurrency),
+    open: positiveFinite(meta.regularMarketOpen) ?? (latestIndex >= 0 ? positiveFinite(opens[latestIndex]) : null),
     previousClose,
     timestamp: meta.regularMarketTime || (latestIndex >= 0 ? timestamps[latestIndex] : Math.floor(Date.now() / 1000)),
-    currency: meta.currency || "USD",
+    currency: tradingCurrency,
   };
 }
 
@@ -88,28 +158,35 @@ export async function GET(request: Request) {
     if (!quoteRes.ok) throw new Error("Finnhub quote request failed");
     
     const quote = await quoteRes.json();
-    const profile = await profileRes.json();
-    const metricData = await metricRes.json();
+    const price = positiveFinite(quote?.c);
+    if (price === null) throw new Error(`Finnhub returned no valid price for ${symbol}`);
+
+    const profile = profileRes.ok ? await profileRes.json() : null;
+    const metricData = metricRes.ok ? await metricRes.json() : null;
     const metric = metricData?.metric || {};
+    const rawVolume = positiveFinite(metric["10DayAverageTradingVolume"]);
+    const rawAvgVolume = positiveFinite(metric["3MonthAverageTradingVolume"]);
+    const rawMarketCap = positiveFinite(profile?.marketCapitalization);
 
     const stockQuote = {
       symbol: symbol.toUpperCase(),
       name: profile?.name || symbol.toUpperCase(),
-      price: quote.c || 0,
-      change: quote.d || 0,
-      changesPercentage: quote.dp || 0,
-      dayLow: quote.l || 0,
-      dayHigh: quote.h || 0,
-      yearLow: metric["52WeekLow"] || 0,
-      yearHigh: metric["52WeekHigh"] || 0,
-      volume: metric["10DayAverageTradingVolume"] ? metric["10DayAverageTradingVolume"] * 1000000 : 0,
-      avgVolume: metric["3MonthAverageTradingVolume"] ? metric["3MonthAverageTradingVolume"] * 1000000 : 0,
-      marketCap: profile?.marketCapitalization ? profile.marketCapitalization * 1000000 : 0,
-      pe: metric["peTTM"] || 0,
-      eps: metric["epsTTM"] || 0,
-      open: quote.o || 0,
-      previousClose: quote.pc || 0,
-      timestamp: quote.t || Math.floor(Date.now() / 1000)
+      price,
+      change: finiteNumber(quote?.d) ?? 0,
+      changesPercentage: finiteNumber(quote?.dp) ?? 0,
+      dayLow: positiveFinite(quote?.l),
+      dayHigh: positiveFinite(quote?.h),
+      yearLow: positiveFinite(metric["52WeekLow"]),
+      yearHigh: positiveFinite(metric["52WeekHigh"]),
+      volume: rawVolume !== null ? rawVolume * 1_000_000 : null,
+      avgVolume: rawAvgVolume !== null ? rawAvgVolume * 1_000_000 : null,
+      marketCap: rawMarketCap !== null ? rawMarketCap * 1_000_000 : null,
+      pe: positiveFinite(metric["peTTM"]) ?? positiveFinite(metric["peExclExtraTTM"]),
+      eps: finiteNumber(metric["epsTTM"]),
+      open: positiveFinite(quote?.o),
+      previousClose: positiveFinite(quote?.pc),
+      timestamp: positiveFinite(quote?.t) ?? Math.floor(Date.now() / 1000),
+      ...(typeof profile?.currency === "string" && profile.currency ? { currency: profile.currency } : {}),
     };
 
     return NextResponse.json(stockQuote);

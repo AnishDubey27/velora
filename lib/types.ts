@@ -86,17 +86,17 @@ export type StockQuote = {
   price: number;
   change: number;
   changesPercentage: number;
-  dayLow: number;
-  dayHigh: number;
-  yearLow: number;
-  yearHigh: number;
-  volume: number;
-  avgVolume: number;
-  marketCap: number;
-  pe: number;
-  eps: number;
-  open: number;
-  previousClose: number;
+  dayLow?: number | null;
+  dayHigh?: number | null;
+  yearLow?: number | null;
+  yearHigh?: number | null;
+  volume?: number | null;
+  avgVolume?: number | null;
+  marketCap?: number | null;
+  pe?: number | null;
+  eps?: number | null;
+  open?: number | null;
+  previousClose?: number | null;
   timestamp: number;
   currency?: string;
 };
@@ -115,8 +115,8 @@ export type StockProfile = {
   country: string;
   ipoDate: string;
   fullTimeEmployees: string;
-  marketCapitalization?: number;
-  shareOutstanding?: number;
+  marketCapitalization?: number | null;
+  shareOutstanding?: number | null;
 };
 
 export type ChartDataPoint = {
@@ -131,16 +131,16 @@ export type ChartDataPoint = {
 export type ChartRange = "1m" | "5m" | "15m" | "1h" | "1D" | "1W" | "1M" | "YTD" | "1Y";
 
 export type KeyStats = {
-  avgVolume: number;
-  marketCap: number;
-  peRatio: number;
-  weekRange52: string;
-  eps: number;
-  revenue: number;
-  netIncome: number;
-  beta: number;
-  dividendYield: number;
-  profitMargin: number;
+  avgVolume: number | null;
+  marketCap: number | null;
+  peRatio: number | null;
+  weekRange52: string | null;
+  eps: number | null;
+  revenue: number | null;
+  netIncome: number | null;
+  beta: number | null;
+  dividendYield: number | null;
+  profitMargin: number | null;
 };
 
 export type IncomeStatementEntry = {

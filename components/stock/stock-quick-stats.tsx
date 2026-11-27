@@ -9,6 +9,18 @@ import { cn } from "@/lib/utils";
 
 const fetcher = (url: string) => fetch(url).then((res) => res.json());
 
+function firstValidNumber(
+  values: Array<number | null | undefined>,
+  predicate: (n: number) => boolean = (n) => n > 0
+): number | null {
+  for (const value of values) {
+    if (typeof value === "number" && Number.isFinite(value) && predicate(value)) {
+      return value;
+    }
+  }
+  return null;
+}
+
 export function StockQuickStats({
   symbol,
   quote,
@@ -32,14 +44,19 @@ export function StockQuickStats({
     ? quote.yearHigh
     : parsedRange?.[1] ? parseFloat(parsedRange[1]) : null;
 
-  const hasRange = typeof rawLow === "number" && typeof rawHigh === "number" && rawHigh > rawLow;
+  const hasRange =
+    typeof rawLow === "number" &&
+    Number.isFinite(rawLow) &&
+    typeof rawHigh === "number" &&
+    Number.isFinite(rawHigh) &&
+    rawHigh > rawLow;
   const yearLow = hasRange ? rawLow : 0;
   const yearHigh = hasRange ? rawHigh : 0;
   const range = hasRange ? yearHigh - yearLow : 1;
   const currentPosPercent = hasRange ? Math.min(100, Math.max(0, ((currentPrice - yearLow) / range) * 100)) : 50;
 
-  const marketCap = profile?.marketCapitalization ?? quote?.marketCap ?? stats?.marketCap;
-  const peRatio = stats?.peRatio ?? quote?.pe;
+  const marketCap = firstValidNumber([profile?.marketCapitalization, quote?.marketCap, stats?.marketCap]);
+  const peRatio = firstValidNumber([stats?.peRatio, quote?.pe]);
 
   return (
     <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 my-2">
@@ -47,7 +64,7 @@ export function StockQuickStats({
       <div className="p-3 rounded-xl border border-white/10 bg-[#0A0F1C]/90 backdrop-blur-md">
         <span className="text-[11px] text-white/50 block font-medium">Market Cap</span>
         <span className="text-sm font-bold text-white font-mono mt-0.5 block">
-          {marketCap ? formatLargeNumber(marketCap, currencySymbol) : "—"}
+          {marketCap !== null ? formatLargeNumber(marketCap, currencySymbol) : "—"}
         </span>
       </div>
 
@@ -55,7 +72,7 @@ export function StockQuickStats({
       <div className="p-3 rounded-xl border border-white/10 bg-[#0A0F1C]/90 backdrop-blur-md">
         <span className="text-[11px] text-white/50 block font-medium">P/E Ratio (TTM)</span>
         <span className="text-sm font-bold text-teal-300 font-mono mt-0.5 block">
-          {peRatio ? `${peRatio.toFixed(1)}x` : "—"}
+          {peRatio !== null ? `${peRatio.toFixed(1)}x` : "—"}
         </span>
       </div>
 
