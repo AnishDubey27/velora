@@ -63,6 +63,7 @@ async function fetchYahooKeyStatsTimeseries(symbol: string): Promise<any[]> {
     "annualTotalRevenue",
     "trailingNetIncome",
     "annualNetIncome",
+    "trailingDividendYield",
   ].join("%2C");
   const url = `https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(symbol)}?type=${types}&period1=${start}&period2=${now}`;
   try {
@@ -106,6 +107,8 @@ async function getYahooKeyStats(symbol: string) {
     extractTimeseriesValue(timeseriesResult, "trailingNetIncome", tradingCurrency) ??
     extractTimeseriesValue(timeseriesResult, "annualNetIncome", tradingCurrency);
 
+  const rawYahooDividendYield = extractTimeseriesValue(timeseriesResult, "trailingDividendYield", null, true);
+
   return [{
     avgVolume: positiveFinite(meta.averageDailyVolume3Month) ?? computeAvgVolume(result),
     marketCap:
@@ -119,7 +122,8 @@ async function getYahooKeyStats(symbol: string) {
     revenue,
     netIncome,
     beta: null,
-    dividendYield: null,
+    // Yahoo trailingDividendYield is a decimal ratio (e.g. 0.0052 = 0.52%); normalize to percent units matching Finnhub.
+    dividendYield: rawYahooDividendYield !== null ? rawYahooDividendYield * 100 : null,
     profitMargin: revenue !== null && revenue > 0 && netIncome !== null ? netIncome / revenue : null,
   }];
 }
@@ -132,7 +136,8 @@ export async function GET(request: Request) {
   if (isIndianExchangeSymbol(symbol)) {
     try {
       return NextResponse.json(await getYahooKeyStats(symbol));
-    } catch {
+    } catch (yahooError) {
+      console.error(`[stock/key-stats] Yahoo primary fetch failed for ${symbol}:`, yahooError);
       // Fall through to Finnhub when Yahoo is temporarily unavailable.
     }
   }
@@ -178,9 +183,11 @@ export async function GET(request: Request) {
 
     return NextResponse.json([stats]);
   } catch (error) {
+    console.error(`[stock/key-stats] Finnhub key stats failed for ${symbol}:`, error);
     try {
       return NextResponse.json(await getYahooKeyStats(symbol));
-    } catch {
+    } catch (yahooFallbackError) {
+      console.error(`[stock/key-stats] Yahoo fallback key stats failed for ${symbol}:`, yahooFallbackError);
       return NextResponse.json({ error: error instanceof Error ? error.message : "Failed to fetch key stats." }, { status: 502 });
     }
   }

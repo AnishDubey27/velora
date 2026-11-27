@@ -141,7 +141,8 @@ export async function GET(request: Request) {
   if (isIndianExchangeSymbol(symbol)) {
     try {
       return NextResponse.json(await getYahooQuote(symbol));
-    } catch {
+    } catch (yahooError) {
+      console.error(`[stock/quote] Yahoo primary quote failed for ${symbol}:`, yahooError);
       // Fall through to Finnhub when Yahoo is temporarily unavailable.
     }
   }
@@ -191,9 +192,11 @@ export async function GET(request: Request) {
 
     return NextResponse.json(stockQuote);
   } catch (error) {
+    console.error(`[stock/quote] Finnhub quote failed for ${symbol}:`, error);
     try {
       return NextResponse.json(await getYahooQuote(symbol));
-    } catch {
+    } catch (yahooFallbackError) {
+      console.error(`[stock/quote] Yahoo fallback quote failed for ${symbol}:`, yahooFallbackError);
       return NextResponse.json({ error: error instanceof Error ? error.message : "Failed to fetch quote." }, { status: 502 });
     }
   }

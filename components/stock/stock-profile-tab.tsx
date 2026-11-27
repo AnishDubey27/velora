@@ -56,6 +56,11 @@ export function StockProfileTab({ symbol, currencySymbol = "$" }: { symbol: stri
       ? stats.beta.toFixed(2)
       : "-";
 
+  const dividendYieldDisplay =
+    typeof stats?.dividendYield === "number" && Number.isFinite(stats.dividendYield) && stats.dividendYield > 0
+      ? `${stats.dividendYield.toFixed(2)}%`
+      : "-";
+
   const avgVolumeDisplay =
     typeof stats?.avgVolume === "number" && Number.isFinite(stats.avgVolume) && stats.avgVolume > 0
       ? formatLargeNumber(stats.avgVolume, "")
@@ -94,7 +99,7 @@ export function StockProfileTab({ symbol, currencySymbol = "$" }: { symbol: stri
             <StatRow label="EPS (TTM)" value={epsDisplay} />
             <StatRow label="Beta" value={betaDisplay} />
             <StatRow label="52 Week Range" value={stats?.weekRange52 || "-"} />
-            <StatRow label="Dividend Yield" value={typeof stats?.dividendYield === "number" && Number.isFinite(stats.dividendYield) && stats.dividendYield > 0 ? (stats.dividendYield * 100).toFixed(2) + "%" : "-"} />
+            <StatRow label="Dividend Yield" value={dividendYieldDisplay} />
             <StatRow label="Average Volume" value={avgVolumeDisplay} border={false} />
           </div>
         )}

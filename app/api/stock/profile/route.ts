@@ -111,7 +111,8 @@ export async function GET(request: Request) {
   if (isIndianExchangeSymbol(symbol)) {
     try {
       return NextResponse.json(await getYahooProfile(symbol));
-    } catch {
+    } catch (yahooError) {
+      console.error(`[stock/profile] Yahoo primary profile failed for ${symbol}:`, yahooError);
       // Fall through to Finnhub when Yahoo is temporarily unavailable.
     }
   }
@@ -149,7 +150,7 @@ export async function GET(request: Request) {
           }
         }
       } catch (e) {
-        console.error("Failed to fetch Wikipedia description", e);
+        console.error(`[stock/profile] Failed to fetch Wikipedia description for ${symbol}:`, e);
       }
     }
     
@@ -177,9 +178,11 @@ export async function GET(request: Request) {
 
     return NextResponse.json(profile);
   } catch (error) {
+    console.error(`[stock/profile] Finnhub profile failed for ${symbol}:`, error);
     try {
       return NextResponse.json(await getYahooProfile(symbol));
-    } catch {
+    } catch (yahooFallbackError) {
+      console.error(`[stock/profile] Yahoo fallback profile failed for ${symbol}:`, yahooFallbackError);
       return NextResponse.json({ error: error instanceof Error ? error.message : "Failed to fetch profile." }, { status: 502 });
     }
   }
