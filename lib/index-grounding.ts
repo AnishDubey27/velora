@@ -9,6 +9,21 @@
 
 export type MarketCode = "US" | "IN";
 
+const MARKET_HOLIDAYS: Record<MarketCode, Set<string>> = {
+  US: new Set([
+    "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25",
+    "2026-06-19", "2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25",
+    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31",
+    "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24",
+  ]),
+  IN: new Set(),
+};
+
+const MARKET_TIME_ZONES: Record<MarketCode, string> = {
+  US: "America/New_York",
+  IN: "Asia/Kolkata",
+};
+
 export type SessionPhase = 
   | "PRE_MARKET"
   | "REGULAR_HOURS"
@@ -113,21 +128,35 @@ export const SUPPORTED_INDICES: IndexDefinition[] = [
   },
 ];
 
+function formatDateInTimeZone(date: Date, timeZone: string): string {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+export function isMarketHoliday(market: MarketCode, dateStr: string): boolean {
+  return MARKET_HOLIDAYS[market].has(dateStr);
+}
+
 // Helper: subtract trading days (weekend aware)
-export function getPreviousTradingDay(date: Date): Date {
+export function getPreviousTradingDay(date: Date, market?: MarketCode): Date {
   const d = new Date(date);
-  const day = d.getUTCDay();
-  // Sunday (0) -> Friday (2 days back)
-  // Monday (1) -> Friday (3 days back)
-  // Saturday (6) -> Friday (1 day back)
-  const diff = day === 1 ? 3 : day === 0 ? 2 : day === 6 ? 1 : 1;
-  d.setUTCDate(d.getUTCDate() - diff);
-  return d;
+  do {
+    d.setUTCDate(d.getUTCDate() - 1);
+    const day = d.getUTCDay();
+    const isWeekend = day === 0 || day === 6;
+    const isHoliday = market !== undefined && isMarketHoliday(market, formatDateInTimeZone(d, MARKET_TIME_ZONES[market]));
+    if (!isWeekend && !isHoliday) return d;
+  } while (true);
 }
 
 // Compute market session details for US or India at any given moment
 export function getMarketSessionStatus(market: MarketCode, now: Date = new Date()): MarketSessionInfo {
-  const timeZone = market === "IN" ? "Asia/Kolkata" : "America/New_York";
+  const timeZone = MARKET_TIME_ZONES[market];
   
   const formatter = new Intl.DateTimeFormat("en-US", {
     timeZone,
@@ -150,6 +179,7 @@ export function getMarketSessionStatus(market: MarketCode, now: Date = new Date(
   const localTimeStr = `${parts.weekday}, ${parts.month}/${parts.day}/${parts.year} ${parts.hour}:${parts.minute} ${market === "IN" ? "IST" : "EST"}`;
 
   const isWeekend = dayOfWeek === "Sat" || dayOfWeek === "Sun";
+  const isHoliday = isMarketHoliday(market, localDateStr);
   const openMins = market === "IN" ? 9 * 60 + 15 : 9 * 60 + 30; // 09:15 IST or 09:30 EST
   const closeMins = market === "IN" ? 15 * 60 + 30 : 16 * 60;     // 15:30 IST or 16:00 EST
 
@@ -159,16 +189,20 @@ export function getMarketSessionStatus(market: MarketCode, now: Date = new Date(
   let latestCompletedSessionLabel: string;
   let nextSessionOpensLabel: string;
 
-  if (isWeekend) {
+  if (isWeekend || isHoliday) {
     phase = "WEEKEND_CLOSED";
-    const prevTradeDate = getPreviousTradingDay(now);
+    const prevTradeDate = getPreviousTradingDay(now, market);
     const prevParts = Object.fromEntries(formatter.formatToParts(prevTradeDate).map((p) => [p.type, p.value]));
     latestCompletedSessionDate = `${prevParts.year}-${prevParts.month}-${prevParts.day}`;
-    latestCompletedSessionLabel = `Friday's close (${prevParts.month}/${prevParts.day}/${prevParts.year})`;
-    nextSessionOpensLabel = `Monday at ${market === "IN" ? "09:15 IST" : "09:30 EST (20:00 IST)"}`;
+    const sessionDateObj = new Date(latestCompletedSessionDate + "T12:00:00Z");
+    const prevWeekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "UTC" }).format(sessionDateObj);
+    latestCompletedSessionLabel = `${prevWeekday}'s close (${prevParts.month}/${prevParts.day}/${prevParts.year})`;
+    nextSessionOpensLabel = isHoliday
+      ? `tomorrow at ${market === "IN" ? "09:15 IST" : "09:30 EST (20:00 IST)"}`
+      : `Monday at ${market === "IN" ? "09:15 IST" : "09:30 EST (20:00 IST)"}`;
   } else if (timeMins < openMins) {
     phase = "PRE_MARKET";
-    const prevTradeDate = getPreviousTradingDay(now);
+    const prevTradeDate = getPreviousTradingDay(now, market);
     const prevParts = Object.fromEntries(formatter.formatToParts(prevTradeDate).map((p) => [p.type, p.value]));
     latestCompletedSessionDate = `${prevParts.year}-${prevParts.month}-${prevParts.day}`;
     const sessionDateObj = new Date(latestCompletedSessionDate + "T12:00:00Z");
@@ -178,7 +212,7 @@ export function getMarketSessionStatus(market: MarketCode, now: Date = new Date(
   } else if (timeMins >= openMins && timeMins < closeMins) {
     phase = "REGULAR_HOURS";
     isOpen = true;
-    const prevTradeDate = getPreviousTradingDay(now);
+    const prevTradeDate = getPreviousTradingDay(now, market);
     const prevParts = Object.fromEntries(formatter.formatToParts(prevTradeDate).map((p) => [p.type, p.value]));
     latestCompletedSessionDate = `${prevParts.year}-${prevParts.month}-${prevParts.day}`;
     const sessionDateObj = new Date(latestCompletedSessionDate + "T12:00:00Z");
