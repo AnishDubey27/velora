@@ -1,6 +1,6 @@
 export const dynamic = 'force-dynamic';
 import { NextResponse } from "next/server";
-import { resolveNvidiaModel } from "@/lib/nvidia";
+import { getNvidiaFallbackChain, NVIDIA_API_URL } from "@/lib/nvidia";
 import { getEnv } from "@/lib/env";
 import { tavilySearch, isTavilyConfigured } from "@/lib/tavily";
 
@@ -68,31 +68,58 @@ export async function GET(request: Request) {
       context = articles.map((a: any) => `- ${a.title}: ${a.description}`).join("\n");
     }
 
-    // 3. Synthesize with NVIDIA NIM
+    // 3. Synthesize with NVIDIA NIM using centralized allowlisted fallback chain
     const prompt = `You are a professional financial analyst. Based on the following recent news headlines, synthesize a market snapshot. Return ONLY a valid JSON object with exactly two keys: "title" (a punchy, 5-7 word headline summarizing the overall sentiment) and "summary" (a 2-sentence paragraph summarizing the key takeaways). Do not use markdown formatting like \`\`\`json.\n\n${tavilyAnswer ? `AI Summary: ${tavilyAnswer}\n\n` : ""}News:\n${context}`;
 
-    const model = resolveNvidiaModel(undefined);
-    
-    const aiRes = await fetch(getEnv('NVIDIA_API_URL') ?? "https://integrate.api.nvidia.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${nvidiaKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: "user", content: prompt }],
-        temperature: 0.2,
-        max_tokens: 150,
-      })
-    });
+    const modelsToTry = getNvidiaFallbackChain(undefined);
+    let responseText = "";
+    let lastModelError: unknown = null;
 
-    if (!aiRes.ok) {
-      throw new Error(`NVIDIA API failed: ${aiRes.status}`);
+    for (const attemptModel of modelsToTry) {
+      try {
+        const aiRes = await fetch(NVIDIA_API_URL, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${nvidiaKey}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: attemptModel,
+            messages: [{ role: "user", content: prompt }],
+            temperature: 0.2,
+            max_tokens: 150,
+            chat_template_kwargs: { enable_thinking: false },
+          }),
+          signal: AbortSignal.timeout(10000),
+        });
+
+        if (!aiRes.ok) {
+          const errMsg = `NVIDIA model ${attemptModel} failed: HTTP ${aiRes.status}`;
+          console.warn(`[/api/dashboard/snapshot] ${errMsg}`);
+          lastModelError = new Error(errMsg);
+          continue;
+        }
+
+        const aiData = await aiRes.json();
+        const candidateText = aiData?.choices?.[0]?.message?.content;
+        if (typeof candidateText === "string" && candidateText.trim().length > 0) {
+          responseText = candidateText;
+          break;
+        }
+
+        console.warn(`[/api/dashboard/snapshot] NVIDIA model ${attemptModel} returned empty content`);
+        lastModelError = new Error(`NVIDIA model ${attemptModel} returned empty content`);
+      } catch (modelErr) {
+        console.error(`[/api/dashboard/snapshot] Model ${attemptModel} attempt failed:`, modelErr);
+        lastModelError = modelErr;
+      }
     }
 
-    const aiData = await aiRes.json();
-    const responseText = aiData?.choices?.[0]?.message?.content || "";
+    if (!responseText) {
+      throw lastModelError instanceof Error
+        ? lastModelError
+        : new Error("All NVIDIA fallback models failed");
+    }
     
     // Clean up potential markdown formatting
     const cleanedText = responseText.replace(/```json/g, '').replace(/```/g, '').trim();
