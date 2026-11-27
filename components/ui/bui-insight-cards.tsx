@@ -43,6 +43,7 @@ export type BuiInsightCardsProps = {
   fearGreed?: {
     value: number | null;
     classification: string | null;
+    source?: string | null;
   };
   vix?: number | null;
   snapshot?: {
@@ -563,12 +564,22 @@ export function BuiInsightCards({
             </div>
           </div>
 
-          <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/[0.02] border border-white/5 text-xs text-white/70">
-            <span className="flex items-center gap-1.5 font-medium">
-              <Activity size={13} className="text-teal-400" />
-              Fear & Greed Index: <strong className="text-white">{fearGreed?.value ?? 50} ({fearGreed?.classification || "Neutral"})</strong>
+          <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/[0.02] border border-white/5 text-xs text-white/70 gap-2">
+            <span className="flex items-center gap-1.5 font-medium truncate">
+              <Activity size={13} className="text-teal-400 shrink-0" />
+              Fear &amp; Greed:{" "}
+              {typeof fearGreed?.value === "number" ? (
+                <strong className="text-white truncate">
+                  {fearGreed.value} ({fearGreed.classification || "—"})
+                  {fearGreed.source ? (
+                    <span className="text-white/45 font-normal"> · {fearGreed.source}</span>
+                  ) : null}
+                </strong>
+              ) : (
+                <strong className="text-white/50">Unavailable</strong>
+              )}
             </span>
-            <span className="font-mono text-[11px] text-white/50">
+            <span className="font-mono text-[11px] text-white/50 shrink-0">
               VIX: <strong className="text-cyan-300">{typeof vix === "number" ? vix.toFixed(2) : "Unavailable"}</strong>
             </span>
           </div>

@@ -214,7 +214,23 @@ const fetcher = async (url: string): Promise<any> => {
 
 export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProps) {
   // Use SWR for standard API calls to enable client-side caching
-  const { data: fearGreedRaw } = useSWR("/api/fear-greed", fetcher, { revalidateOnFocus: false });
+  const {
+    data: fearGreedRaw,
+    error: fearGreedError,
+    isLoading: fearGreedLoading,
+    mutate: mutateFearGreed,
+  } = useSWR<{
+    value?: number;
+    classification?: string;
+    source?: string;
+    timestamp?: string;
+    updatedAt?: string;
+    servedAt?: string;
+    isCached?: boolean;
+    isStale?: boolean;
+    isFallbackSource?: boolean;
+    error?: string;
+  }>("/api/fear-greed", fetcher, { revalidateOnFocus: false });
   const { data: vixRaw } = useSWR("/api/vix", fetcher, { revalidateOnFocus: false });
   const { data: news = [] } = useSWR<NewsItem[]>("/api/news", fetcher, { revalidateOnFocus: false });
   const { data: indicators } = useSWR<IndicatorsResponse>("/api/dashboard/indicators", fetcher, { revalidateOnFocus: false });
@@ -231,9 +247,24 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
   );
 
   // Pre-process SWR data where necessary
+  const fearGreedHasValue =
+    !fearGreedError &&
+    !fearGreedRaw?.error &&
+    typeof fearGreedRaw?.value === "number" &&
+    Number.isFinite(fearGreedRaw.value);
   const fearGreed = {
-    value: typeof fearGreedRaw?.value === "number" ? fearGreedRaw.value : null,
-    classification: typeof fearGreedRaw?.classification === "string" ? fearGreedRaw.classification : null,
+    value: fearGreedHasValue ? fearGreedRaw!.value! : null,
+    classification:
+      fearGreedHasValue && typeof fearGreedRaw?.classification === "string"
+        ? fearGreedRaw.classification
+        : null,
+    source:
+      fearGreedHasValue && typeof fearGreedRaw?.source === "string"
+        ? fearGreedRaw.source
+        : null,
+    isStale: Boolean(fearGreedHasValue && (fearGreedRaw?.isStale || fearGreedRaw?.isCached)),
+    isFallbackSource: Boolean(fearGreedHasValue && fearGreedRaw?.isFallbackSource),
+    updatedAt: fearGreedRaw?.updatedAt || fearGreedRaw?.timestamp || null,
   };
   const vix = typeof vixRaw?.value === "number" ? vixRaw.value : null;
 
@@ -775,11 +806,48 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
 
       {/* Fear & Greed + Indicators */}
       <div className="glassy rounded-2xl p-5">
-        <div className="flex justify-between items-baseline mb-3">
-          <p className="text-xs font-black uppercase tracking-widest text-white/60">FEAR & GREED INDEX</p>
-          <p className={cn("text-[13px] font-bold uppercase tracking-wide", (fearGreed.value || 50) > 50 ? "text-emerald-400" : "text-red-400")}>
-            {fearGreed.value ?? "\u2014"} {fearGreed.classification ?? ""}
-          </p>
+        <div className="flex justify-between items-start gap-2 mb-3">
+          <div>
+            <p className="text-xs font-black uppercase tracking-widest text-white/60">FEAR & GREED INDEX</p>
+            {fearGreed.source && (
+              <p
+                data-testid="fear-greed-source"
+                className={cn(
+                  "text-[11px] mt-1 font-medium",
+                  fearGreed.isStale || fearGreed.isFallbackSource ? "text-amber-300/90" : "text-white/45"
+                )}
+              >
+                Source: {fearGreed.source}
+                {fearGreed.isStale && fearGreed.updatedAt
+                  ? ` · Cached ${formatDateTime(fearGreed.updatedAt) || ""}`
+                  : ""}
+              </p>
+            )}
+          </div>
+          {fearGreed.value !== null ? (
+            <p
+              data-testid="fear-greed-value"
+              className={cn(
+                "text-[13px] font-bold uppercase tracking-wide text-right",
+                fearGreed.value >= 50 ? "text-emerald-400" : "text-red-400"
+              )}
+            >
+              {fearGreed.value} {fearGreed.classification ?? ""}
+            </p>
+          ) : fearGreedError || fearGreedRaw?.error || (!fearGreedLoading && loadTimedOut) ? (
+            <div data-testid="fear-greed-error" className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-rose-300">Unavailable</span>
+              <button
+                type="button"
+                onClick={() => mutateFearGreed()}
+                className="rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-white/[0.12] transition cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <span className="text-xs text-white/50">Loading...</span>
+          )}
         </div>
 
         <div className="relative mb-5">
@@ -787,13 +855,15 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
             className="h-2.5 bg-gradient-to-r from-red-500 via-yellow-500 to-emerald-500 rounded-sm overflow-hidden"
             style={{ WebkitMaskImage: "repeating-linear-gradient(to right, black, black 2px, transparent 2px, transparent 4px)", maskImage: "repeating-linear-gradient(to right, black, black 2px, transparent 2px, transparent 4px)" }}
           />
-          <div className="absolute inset-x-0 -top-1.5 bottom-0 pointer-events-none">
-            <motion.div
-              initial={{ left: "50%" }}
-              animate={{ left: `${fearGreed.value ?? 50}%` }}
-              className="absolute top-0 h-5 w-1 -translate-x-1/2 bg-white rounded-full shadow-[0_0_8px_rgba(255,255,255,0.8)]"
-            />
-          </div>
+          {fearGreed.value !== null && (
+            <div className="absolute inset-x-0 -top-1.5 bottom-0 pointer-events-none">
+              <motion.div
+                initial={{ left: `${Math.max(0, Math.min(100, fearGreed.value))}%` }}
+                animate={{ left: `${Math.max(0, Math.min(100, fearGreed.value))}%` }}
+                className="absolute top-0 h-5 w-1 -translate-x-1/2 bg-white rounded-full shadow-[0_0_8px_rgba(255,255,255,0.8)]"
+              />
+            </div>
+          )}
           <div className="flex justify-between text-[11px] text-white/40 font-medium px-0.5 pt-1.5 uppercase tracking-wide">
             <span>Fear</span>
             <span>Greed</span>
@@ -889,7 +959,11 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
               </li>
               <li className="flex items-start gap-2 text-[13px] text-white/80">
                 <span className="text-emerald-400 text-[10px] mt-1">▲</span>
-                {vix !== null && vix < 20 ? "Low Volatility Risk-On Regime" : "Elevated Hedging Demand"}
+                {vix === null
+                  ? "Volatility Regime Unavailable"
+                  : vix < 20
+                    ? "Low Volatility Risk-On Regime"
+                    : "Elevated Hedging Demand"}
               </li>
               <li className="flex items-start gap-2 text-[13px] text-white/80">
                 <span className="text-emerald-400 text-[10px] mt-1">▲</span>
