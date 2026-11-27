@@ -33,105 +33,140 @@ function normalizeParty(party: string): string {
 let congressCache: { data: CongressTrade[]; timestamp: number } | null = null;
 const CACHE_TTL = 12 * 60 * 60 * 1000;
 
-const FALLBACK_CONGRESS_TRADES: CongressTrade[] = [
-  { politician: "Nancy Pelosi", party: "D", chamber: "House", ticker: "NVDA", action: "BUY", amount: "$1,000,001 - $5,000,000", date: "2026-10-15" },
-  { politician: "Michael McCaul", party: "R", chamber: "House", ticker: "MSFT", action: "BUY", amount: "$250,001 - $500,000", date: "2026-10-12" },
-  { politician: "Ro Khanna", party: "D", chamber: "House", ticker: "AAPL", action: "BUY", amount: "$100,001 - $250,000", date: "2026-10-08" },
-  { politician: "Dan Crenshaw", party: "R", chamber: "House", ticker: "AMZN", action: "BUY", amount: "$50,001 - $100,000", date: "2026-10-02" },
-  { politician: "Thomas Carper", party: "D", chamber: "Senate", ticker: "GOOGL", action: "SELL", amount: "$15,001 - $50,000", date: "2026-09-28" },
-  { politician: "Markwayne Mullin", party: "R", chamber: "Senate", ticker: "TSLA", action: "BUY", amount: "$50,001 - $100,000", date: "2026-09-20" },
-];
+const UNAVAILABLE_MESSAGE =
+  "Congressional trading disclosures are temporarily unavailable from upstream sources.";
 
-export async function GET() {
-  if (congressCache && Date.now() - congressCache.timestamp < CACHE_TTL) {
-    return NextResponse.json(congressCache.data);
+function buildSuccessResponse(
+  trades: CongressTrade[],
+  opts: { isStale: boolean; cachedAt: number; servedAt?: number }
+) {
+  const servedAtMs = opts.servedAt ?? Date.now();
+  return NextResponse.json({
+    trades,
+    isStale: opts.isStale,
+    servedAt: new Date(servedAtMs).toISOString(),
+    cachedAt: new Date(opts.cachedAt).toISOString(),
+  });
+}
+
+function buildUnavailableOrStaleResponse() {
+  const now = Date.now();
+  if (congressCache) {
+    return buildSuccessResponse(congressCache.data, {
+      isStale: true,
+      cachedAt: congressCache.timestamp,
+      servedAt: now,
+    });
+  }
+  return NextResponse.json(
+    {
+      error: UNAVAILABLE_MESSAGE,
+      trades: [] as CongressTrade[],
+      servedAt: new Date(now).toISOString(),
+    },
+    { status: 503 }
+  );
+}
+
+async function parseFeedTransactions(
+  res: PromiseSettledResult<Response>,
+  chamber: "House" | "Senate"
+): Promise<{ ok: boolean; trades: CongressTrade[] }> {
+  const personKey = chamber === "House" ? "representative" : "senator";
+  if (res.status === "rejected") {
+    console.error(`[GET /api/signals/congress] ${chamber} feed fetch failed:`, res.reason);
+    return { ok: false, trades: [] };
+  }
+  if (!res.value.ok) {
+    console.error(`[GET /api/signals/congress] ${chamber} feed returned HTTP ${res.value.status}`);
+    return { ok: false, trades: [] };
   }
 
   try {
-    const results: CongressTrade[] = [];
+    const text = await res.value.text();
+    if (!text.trimStart().startsWith("[")) {
+      console.error(`[GET /api/signals/congress] ${chamber} feed returned non-array payload`);
+      return { ok: false, trades: [] };
+    }
+    const rawTxs = JSON.parse(text);
+    if (!Array.isArray(rawTxs)) {
+      console.error(`[GET /api/signals/congress] ${chamber} feed parsed payload is not an array`);
+      return { ok: false, trades: [] };
+    }
 
+    const trades: CongressTrade[] = [];
+    for (const tx of rawTxs) {
+      const person = tx?.[personKey];
+      if (!person || typeof tx.ticker !== "string") continue;
+      const cleanedTicker = tx.ticker.replace(/\s+/g, "");
+      if (!cleanedTicker || cleanedTicker === "--" || cleanedTicker === "N/A") continue;
+
+      trades.push({
+        politician: String(person) || "Unknown",
+        party: normalizeParty(tx.party || ""),
+        chamber,
+        ticker: cleanedTicker,
+        action: normalizeAction(tx.transaction_type || tx.type || ""),
+        amount: tx.amount || "N/A",
+        date: tx.transaction_date || "",
+      });
+    }
+    return { ok: true, trades };
+  } catch (err) {
+    console.error(`[GET /api/signals/congress] Error parsing ${chamber} data:`, err);
+    return { ok: false, trades: [] };
+  }
+}
+
+export async function GET() {
+  if (congressCache && Date.now() - congressCache.timestamp < CACHE_TTL) {
+    return buildSuccessResponse(congressCache.data, {
+      isStale: false,
+      cachedAt: congressCache.timestamp,
+    });
+  }
+
+  try {
     // Fetch House and Senate data with strict timeouts
     const [houseRes, senateRes] = await Promise.allSettled([
       fetch(
         "https://house-stock-watcher-data.s3-us-west-2.amazonaws.com/data/all_transactions.json",
-        { cache: "no-store", headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(3000) }
+        { cache: "no-store", headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(3000) }
       ),
       fetch(
         "https://senate-stock-watcher-data.s3-us-west-2.amazonaws.com/data/all_transactions.json",
-        { cache: "no-store", headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(3000) }
+        { cache: "no-store", headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(3000) }
       ),
     ]);
 
-    // Process House data
-    if (houseRes.status === "fulfilled" && houseRes.value.ok) {
-      try {
-        const text = await houseRes.value.text();
-        if (text.startsWith("[")) {
-          const houseTxs = JSON.parse(text);
-          for (const tx of houseTxs) {
-            if (!tx.representative || !tx.ticker || tx.ticker === "--" || tx.ticker === "N/A")
-              continue;
-
-            results.push({
-              politician: tx.representative || "Unknown",
-              party: normalizeParty(tx.party || ""),
-              chamber: "House",
-              ticker: tx.ticker.replace(/\s+/g, ""),
-              action: normalizeAction(tx.transaction_type || tx.type || ""),
-              amount: tx.amount || "N/A",
-              date: tx.transaction_date || "",
-            });
-          }
-        }
-      } catch (err) {
-        console.warn("Error parsing House data:", err);
-      }
-    }
-
-    // Process Senate data
-    if (senateRes.status === "fulfilled" && senateRes.value.ok) {
-      try {
-        const text = await senateRes.value.text();
-        if (text.startsWith("[")) {
-          const senateTxs = JSON.parse(text);
-          for (const tx of senateTxs) {
-            if (!tx.senator || !tx.ticker || tx.ticker === "--" || tx.ticker === "N/A") continue;
-
-            results.push({
-              politician: tx.senator || "Unknown",
-              party: normalizeParty(tx.party || ""),
-              chamber: "Senate",
-              ticker: tx.ticker.replace(/\s+/g, ""),
-              action: normalizeAction(tx.transaction_type || tx.type || ""),
-              amount: tx.amount || "N/A",
-              date: tx.transaction_date || "",
-            });
-          }
-        }
-      } catch (err) {
-        console.warn("Error parsing Senate data:", err);
-      }
-    }
+    const [houseFeed, senateFeed] = await Promise.all([
+      parseFeedTransactions(houseRes, "House"),
+      parseFeedTransactions(senateRes, "Senate"),
+    ]);
+    const results = [...houseFeed.trades, ...senateFeed.trades];
 
     if (results.length === 0) {
-      if (congressCache) {
-        return NextResponse.json(congressCache.data);
+      if (!houseFeed.ok || !senateFeed.ok) {
+        return buildUnavailableOrStaleResponse();
       }
-      return NextResponse.json(FALLBACK_CONGRESS_TRADES, { status: 200 });
+      const now = Date.now();
+      return buildSuccessResponse([], { isStale: false, cachedAt: now, servedAt: now });
     }
 
     // Sort by date (most recent first)
-    results.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    results.sort((a, b) => {
+      const timeB = new Date(b.date).getTime();
+      const timeA = new Date(a.date).getTime();
+      return (Number.isFinite(timeB) ? timeB : 0) - (Number.isFinite(timeA) ? timeA : 0);
+    });
 
     const top30 = results.slice(0, 30);
-    congressCache = { data: top30, timestamp: Date.now() };
+    const now = Date.now();
+    congressCache = { data: top30, timestamp: now };
 
-    return NextResponse.json(top30);
+    return buildSuccessResponse(top30, { isStale: false, cachedAt: now, servedAt: now });
   } catch (error) {
-    console.error("Congress trading API error:", error);
-    if (congressCache) {
-      return NextResponse.json(congressCache.data);
-    }
-    return NextResponse.json(FALLBACK_CONGRESS_TRADES, { status: 200 });
+    console.error("[GET /api/signals/congress] Congress trading API error:", error);
+    return buildUnavailableOrStaleResponse();
   }
 }

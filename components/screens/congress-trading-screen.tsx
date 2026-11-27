@@ -1,7 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ArrowLeft, Landmark, TrendingUp, TrendingDown, ArrowRightLeft } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  Landmark,
+  TrendingUp,
+  TrendingDown,
+  ArrowRightLeft,
+  AlertCircle,
+  AlertTriangle,
+  RotateCcw,
+} from "lucide-react";
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 
@@ -15,6 +24,14 @@ interface CongressTrade {
   date: string;
 }
 
+interface CongressApiResponse {
+  trades?: CongressTrade[];
+  isStale?: boolean;
+  servedAt?: string;
+  cachedAt?: string;
+  error?: string;
+}
+
 const chamberTabs = ["All", "House", "Senate"] as const;
 type ChamberFilter = (typeof chamberTabs)[number];
 
@@ -22,9 +39,26 @@ function formatDate(dateStr: string) {
   if (!dateStr) return "N/A";
   try {
     const d = new Date(dateStr);
+    if (Number.isNaN(d.getTime())) return dateStr;
     return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
   } catch {
     return dateStr;
+  }
+}
+
+function formatTimestamp(iso: string | null | undefined) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  try {
+    return d.toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
   }
 }
 
@@ -91,26 +125,84 @@ function SkeletonCard() {
 export function CongressTradingScreen({ onBack }: { onBack: () => void }) {
   const [trades, setTrades] = useState<CongressTrade[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [isStale, setIsStale] = useState(false);
+  const [servedAt, setServedAt] = useState<string | null>(null);
+  const [cachedAt, setCachedAt] = useState<string | null>(null);
   const [chamberFilter, setChamberFilter] = useState<ChamberFilter>("All");
+  const requestIdRef = useRef(0);
+
+  const fetchTrades = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const res = await fetch("/api/signals/congress", { cache: "no-store" });
+      const data: CongressApiResponse | CongressTrade[] | null = await res
+        .json()
+        .catch(() => null);
+
+      if (requestIdRef.current !== reqId) return;
+
+      if (!res.ok) {
+        const message =
+          data && !Array.isArray(data) && typeof data.error === "string" && data.error
+            ? data.error
+            : `Congressional trading disclosures are temporarily unavailable (HTTP ${res.status}).`;
+        setTrades([]);
+        setIsStale(false);
+        setServedAt(
+          data && !Array.isArray(data) && typeof data.servedAt === "string"
+            ? data.servedAt
+            : null
+        );
+        setCachedAt(null);
+        setError(message);
+        return;
+      }
+
+      if (Array.isArray(data)) {
+        setTrades(data);
+        setIsStale(false);
+        setServedAt(null);
+        setCachedAt(null);
+      } else {
+        setTrades(Array.isArray(data?.trades) ? data.trades : []);
+        setIsStale(Boolean(data?.isStale));
+        setServedAt(typeof data?.servedAt === "string" ? data.servedAt : null);
+        setCachedAt(typeof data?.cachedAt === "string" ? data.cachedAt : null);
+      }
+    } catch (err) {
+      if (requestIdRef.current !== reqId) return;
+      console.error("Failed to fetch congressional trading disclosures:", err);
+      setTrades([]);
+      setIsStale(false);
+      setServedAt(null);
+      setCachedAt(null);
+      setError("Unable to reach congressional trading disclosures right now. Please try again.");
+    } finally {
+      if (requestIdRef.current === reqId) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     // Scroll to top when this screen mounts
     const scrollContainer = document.querySelector('.app-scroll');
     if (scrollContainer) scrollContainer.scrollTop = 0;
 
-    fetch("/api/signals/congress")
-      .then((res) => res.json())
-      .then((data) => {
-        setTrades(Array.isArray(data) ? data : []);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
-  }, []);
+    fetchTrades();
+  }, [fetchTrades]);
 
   const filteredTrades =
     chamberFilter === "All"
       ? trades
       : trades.filter((t) => t.chamber === chamberFilter);
+
+  const staleTimestamp = formatTimestamp(cachedAt ?? servedAt);
+  const servedTimestamp = formatTimestamp(servedAt);
 
   return (
     <section className="min-h-screen bg-[#070A11] pb-24 pt-2">
@@ -159,6 +251,38 @@ export function CongressTradingScreen({ onBack }: { onBack: () => void }) {
         </p>
       </motion.div>
 
+      {/* Stale Cache Notice */}
+      {!loading && !error && isStale && (
+        <div
+          data-testid="congress-stale-badge"
+          className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle size={14} className="shrink-0 text-amber-400" />
+            <span>
+              <span className="font-semibold text-amber-300">Data may be stale</span>
+              {staleTimestamp && (
+                <span className="text-amber-200/80">
+                  {" · Last updated "}
+                  {staleTimestamp}
+                  {cachedAt && servedTimestamp && cachedAt !== servedAt
+                    ? ` (served ${servedTimestamp})`
+                    : ""}
+                </span>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchTrades}
+            className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-400/20 transition cursor-pointer"
+          >
+            <RotateCcw size={11} />
+            Refresh
+          </button>
+        </div>
+      )}
+
       {/* Trade Cards */}
       <div className="space-y-3">
         {loading ? (
@@ -167,9 +291,32 @@ export function CongressTradingScreen({ onBack }: { onBack: () => void }) {
               <SkeletonCard key={i} />
             ))}
           </>
+        ) : error ? (
+          <div
+            data-testid="congress-error-state"
+            className="glassy rounded-2xl p-8 flex flex-col items-center justify-center text-center space-y-3"
+          >
+            <div className="h-11 w-11 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-center justify-center text-rose-400">
+              <AlertCircle size={22} />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-white">
+                Congressional Trading Unavailable
+              </p>
+              <p className="text-xs text-white/55 max-w-sm mx-auto">{error}</p>
+            </div>
+            <button
+              type="button"
+              onClick={fetchTrades}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-4 py-1.5 text-xs font-semibold text-white hover:bg-white/[0.12] transition cursor-pointer"
+            >
+              <RotateCcw size={13} />
+              Retry
+            </button>
+          </div>
         ) : filteredTrades.length === 0 ? (
           <div className="py-16 text-center text-white/50">
-            No congressional trades found
+            No {chamberFilter === "All" ? "" : `${chamberFilter} `}congressional trades found
           </div>
         ) : (
           filteredTrades.map((trade, index) => {
