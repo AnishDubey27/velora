@@ -66,11 +66,32 @@ type InsiderPreview = {
   person: string;
 };
 
+type CongressTradeApiItem = {
+  politician: string;
+  party: string;
+  chamber: "House" | "Senate";
+  ticker: string;
+  action: "BUY" | "SELL" | "EXCHANGE";
+  amount: string;
+  date: string;
+};
+
+type CongressApiResponse = {
+  trades?: CongressTradeApiItem[];
+  isStale?: boolean;
+  servedAt?: string;
+  cachedAt?: string;
+  error?: string;
+};
+
 type CongressPreview = {
   symbol: string;
-  action: string;
+  action: "BUY" | "SELL" | "EXCHANGE" | "—";
   amount: string;
   person: string;
+  isStale?: boolean;
+  staleTimestamp?: string | null;
+  isEmpty?: boolean;
 };
 
 type SuperInvestorConvictionPlay = {
@@ -407,7 +428,12 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
   // since SWR for 4 separate signal fetches might be overkill to type out, but let's just use SWR for them too.
   const { data: redditDataRaw, error: redditError } = useSWR("/api/signals/reddit", fetcher, { revalidateOnFocus: false });
   const { data: insiderDataRaw, error: insiderError } = useSWR("/api/signals/insider", fetcher, { revalidateOnFocus: false });
-  const { data: congressDataRaw, error: congressError } = useSWR("/api/signals/congress", fetcher, { revalidateOnFocus: false });
+  const {
+    data: congressDataRaw,
+    error: congressError,
+    isLoading: congressLoading,
+    mutate: mutateCongress,
+  } = useSWR<CongressApiResponse>("/api/signals/congress", fetcher, { revalidateOnFocus: false });
   const {
     data: superInvestorsDataRaw,
     error: superInvestorsError,
@@ -444,27 +470,61 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
   }, [insiderDataRaw]);
 
   useEffect(() => {
-    // Process Congress
-    const trades = congressDataRaw?.trades || congressDataRaw;
-    if (Array.isArray(trades) && trades.length > 0 && trades[0]) {
-      const t = trades[0];
-      const isBuy = (t.action || t.transaction_type || "").toLowerCase().includes("purchase") ||
-                    (t.action || "").toUpperCase() === "BUY";
-      setCongressPreview({
-        symbol: t.ticker || t.symbol || "—",
-        action: isBuy ? "BUY" : "SELL",
-        amount: t.amount || "—",
-        person: `${t.politician || t.representative || t.senator || "Unknown"} • ${t.date ? new Date(t.date).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "Recent"}`,
-      });
-    } else if (congressDataRaw && Array.isArray(trades) && trades.length === 0) {
-      setCongressPreview({
-        symbol: "—",
-        action: "—",
-        amount: "—",
-        person: "No recent filings",
-      });
+    // Process Congress from C2 response contract ({ trades, isStale, servedAt, cachedAt })
+    if (congressError || congressDataRaw?.error) {
+      setCongressPreview(null);
+      return;
     }
-  }, [congressDataRaw]);
+
+    if (!congressDataRaw) {
+      return;
+    }
+
+    const trades = Array.isArray(congressDataRaw.trades) ? congressDataRaw.trades : [];
+    const isStale = Boolean(congressDataRaw.isStale);
+    const staleTimestamp = congressDataRaw.cachedAt || congressDataRaw.servedAt || null;
+
+    if (trades.length > 0 && trades[0]) {
+      const t = trades[0];
+      const rawAction = (t.action || "").toUpperCase();
+      const action: CongressPreview["action"] =
+        rawAction === "BUY" ? "BUY" : rawAction === "SELL" ? "SELL" : "EXCHANGE";
+
+      let formattedDate: string | null = null;
+      if (t.date) {
+        const parsedDate = new Date(t.date);
+        if (!Number.isNaN(parsedDate.getTime())) {
+          formattedDate = parsedDate.toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+            timeZone: "UTC",
+          });
+        }
+      }
+
+      setCongressPreview({
+        symbol: t.ticker || "—",
+        action,
+        amount: t.amount || "—",
+        person: formattedDate
+          ? `${t.politician || "Unknown"} • ${formattedDate}`
+          : `${t.politician || "Unknown"} • ${t.chamber || "Congress"}`,
+        isStale,
+        staleTimestamp,
+      });
+      return;
+    }
+
+    setCongressPreview({
+      symbol: "—",
+      action: "—",
+      amount: "—",
+      person: "No recent filings",
+      isStale,
+      staleTimestamp,
+      isEmpty: true,
+    });
+  }, [congressDataRaw, congressError]);
 
   useEffect(() => {
     // Process Super Investors from real SEC 13F-HR schema
@@ -534,12 +594,11 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
   const snapshotTime = snapshot?.updatedAt ? formatDateTime(snapshot.updatedAt) : snapshotUpdated;
 
   // Build signal card data from authentic sources
-  const congressData = congressPreview || {
-    symbol: "—",
-    action: "—",
-    amount: "—",
-    person: loadTimedOut ? "Unavailable" : "Loading...",
-  };
+  const congressUnavailable = Boolean(congressError || congressDataRaw?.error);
+  const congressErrorMessage =
+    congressDataRaw?.error ||
+    (congressError instanceof Error ? congressError.message : null) ||
+    "Congressional disclosures temporarily unavailable";
 
   const redditData = redditPreview || {
     symbol: "—",
@@ -759,23 +818,90 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
         ) : (
           <div className="grid grid-cols-2 gap-3 mt-3">
             {/* Congress */}
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              onClick={() => onNavigate?.("congress-trading")}
-              className="rounded-xl bg-white/5 p-4 relative text-left transition-colors hover:bg-white/[0.08] cursor-pointer group"
-            >
-              <div className="absolute top-3 right-3 text-white/20 group-hover:text-white/40 transition-colors">↗</div>
-              <p className="font-semibold text-white">Congress</p>
-              <p className="text-xs text-white/40 mb-2">Most recent</p>
-              <p className="font-bold text-white mb-1">{congressData.symbol}</p>
-              <p className="text-[13px] font-semibold mb-2">
-                <span className={congressData.action === "BUY" ? "text-emerald-400" : "text-red-400"}>
-                  {congressData.action}
-                </span> <span className="text-white/60">{congressData.amount}</span>
-              </p>
-              <p className="text-xs text-white/40">{congressData.person}</p>
-            </motion.button>
+            {congressUnavailable ? (
+              <div
+                data-testid="congress-preview-error"
+                className="rounded-xl bg-white/5 border border-rose-500/20 p-4 relative text-left flex flex-col justify-between"
+              >
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.("congress-trading")}
+                  aria-label="Open Congress Trading"
+                  className="absolute top-3 right-3 text-white/30 hover:text-white/60 transition-colors cursor-pointer"
+                >
+                  ↗
+                </button>
+                <div>
+                  <p className="font-semibold text-white">Congress</p>
+                  <p className="text-xs text-rose-300/80 mb-2">Disclosures unavailable</p>
+                  <p className="text-xs text-white/55 line-clamp-2">{congressErrorMessage}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => mutateCongress()}
+                  className="mt-3 inline-flex items-center justify-center rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/[0.12] transition cursor-pointer self-start"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                onClick={() => onNavigate?.("congress-trading")}
+                className="rounded-xl bg-white/5 p-4 relative text-left transition-colors hover:bg-white/[0.08] cursor-pointer group"
+              >
+                <div className="absolute top-3 right-3 text-white/20 group-hover:text-white/40 transition-colors">↗</div>
+                <div className="flex items-center gap-1.5 flex-wrap pr-4">
+                  <p className="font-semibold text-white">Congress</p>
+                  {congressPreview?.isStale && (
+                    <span
+                      data-testid="congress-preview-stale-badge"
+                      className="rounded-full bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300"
+                    >
+                      May be stale
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-white/40 mb-2">
+                  {congressPreview?.isStale && congressPreview.staleTimestamp
+                    ? `Updated ${formatDateTime(congressPreview.staleTimestamp) || congressPreview.staleTimestamp}`
+                    : "Most recent"}
+                </p>
+                {congressPreview ? (
+                  <>
+                    <p className="font-bold text-white mb-1">{congressPreview.symbol}</p>
+                    <p className="text-[13px] font-semibold mb-2">
+                      <span
+                        className={
+                          congressPreview.isEmpty
+                            ? "text-white/50"
+                            : congressPreview.action === "BUY"
+                              ? "text-emerald-400"
+                              : congressPreview.action === "SELL"
+                                ? "text-red-400"
+                                : "text-amber-400"
+                        }
+                      >
+                        {congressPreview.action}
+                      </span>{" "}
+                      <span className="text-white/60">{congressPreview.amount}</span>
+                    </p>
+                    <p className="text-xs text-white/40 truncate">{congressPreview.person}</p>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-bold text-white/40 mb-1">—</p>
+                    <p className="text-[13px] font-semibold text-white/40 mb-2">
+                      {congressLoading && !loadTimedOut ? "Loading..." : "Unavailable"}
+                    </p>
+                    <p className="text-xs text-white/40 truncate">
+                      {congressLoading && !loadTimedOut ? "Fetching disclosures..." : "Congress data unavailable"}
+                    </p>
+                  </>
+                )}
+              </motion.button>
+            )}
             {/* Reddit */}
             <motion.button
               whileHover={{ scale: 1.02 }}
