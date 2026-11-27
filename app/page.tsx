@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { useSWRConfig } from "swr";
 import { AnimatePresence, motion } from "framer-motion";
-import { AppShell } from "@/components/app-shell";
+import { AppShell, clearSupabaseBrowserState } from "@/components/app-shell";
+import { createClient } from "@/utils/supabase/client";
 import { DashboardScreen } from "@/components/screens/dashboard-screen";
 import { HeadlinesScreen } from "@/components/screens/headlines-screen";
 import { PortfolioScreen } from "@/components/screens/portfolio-screen";
@@ -35,6 +37,107 @@ export default function Home() {
   const [selectedInvestorCik, setSelectedInvestorCik] = useState<string>("");
   const [selectedStockSymbol, setSelectedStockSymbol] = useState<string>("");
   const [previousScreen, setPreviousScreen] = useState<NavKey>("research");
+  const [authStatus, setAuthStatus] = useState<"checking" | "authenticated" | "unauthenticated">("checking");
+
+  const supabase = useMemo(() => createClient(), []);
+  const { mutate, cache } = useSWRConfig();
+
+  useEffect(() => {
+    let cancelled = false;
+    let signOutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const redirectToLogin = () => {
+      if (cancelled) return;
+      setAuthStatus("unauthenticated");
+      void clearSupabaseBrowserState({ mutate, cache });
+      window.location.replace("/login");
+    };
+
+    const verifySession = async (isBackgroundRefresh = false) => {
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+
+        if (!session) {
+          redirectToLogin();
+          return;
+        }
+
+        const {
+          data: { user },
+          error,
+        } = await supabase.auth.getUser();
+
+        if (cancelled) return;
+
+        if (error) {
+          // On background tab focus while already authenticated, ignore transient network errors
+          if (isBackgroundRefresh && error.name === "AuthRetryableFetchError") {
+            return;
+          }
+          redirectToLogin();
+          return;
+        }
+
+        if (!user) {
+          redirectToLogin();
+          return;
+        }
+
+        setAuthStatus("authenticated");
+      } catch (err) {
+        if (cancelled) return;
+        console.error("[auth] Failed to verify session:", err);
+        if (!isBackgroundRefresh) {
+          redirectToLogin();
+        }
+      }
+    };
+
+    void verifySession(false);
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT" || (!session && event !== "INITIAL_SESSION")) {
+        // Defer briefly so an active handleLogout finishes clearing cookies/SWR cleanly
+        if (signOutTimer) clearTimeout(signOutTimer);
+        signOutTimer = setTimeout(() => {
+          redirectToLogin();
+        }, 50);
+      } else if (event === "SIGNED_IN" && session) {
+        if (signOutTimer) {
+          clearTimeout(signOutTimer);
+          signOutTimer = null;
+        }
+        setAuthStatus("authenticated");
+      }
+    });
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        void verifySession(false);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void verifySession(true);
+      }
+    };
+
+    window.addEventListener("pageshow", handlePageShow);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      if (signOutTimer) clearTimeout(signOutTimer);
+      subscription.unsubscribe();
+      window.removeEventListener("pageshow", handlePageShow);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [supabase, mutate, cache]);
 
   useEffect(() => {
     if ("serviceWorker" in navigator && process.env.NODE_ENV === "production") {
@@ -69,6 +172,7 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    if (authStatus !== "authenticated") return;
     let cancelled = false;
 
     fetch("/api/skills")
@@ -84,7 +188,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [authStatus]);
 
   const updateUrl = (key: NavKey, extraParams?: Record<string, string>) => {
     const url = new URL(window.location.href);
@@ -281,6 +385,15 @@ export default function Home() {
         );
     }
   }, [active, skillLibraryOpen, skills, selectedInvestorCik, selectedStockSymbol, previousScreen, selectedSkill, chatPrompt, skillContext]);
+
+  if (authStatus !== "authenticated") {
+    return (
+      <div
+        className="min-h-dvh bg-[#05070C]"
+        aria-busy={authStatus === "checking"}
+      />
+    );
+  }
 
   return (
     <AppShell 

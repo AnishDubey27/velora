@@ -2,8 +2,6 @@
 
 import { Atom, LayoutDashboard, FileText, PieChart, X, HelpCircle, LogOut } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { useRouter } from "next/navigation";
-import { createClient } from "@/utils/supabase/client";
 import { VeloraVideoLogo } from "@/components/ui/velora-video-logo";
 import { cn } from "@/lib/utils";
 import type { NavKey } from "@/lib/types";
@@ -21,16 +19,19 @@ type SidebarDrawerProps = {
   isOpen: boolean;
   onClose: () => void;
   onOpenTour: () => void;
+  onLogout: () => Promise<void>;
+  isLoggingOut?: boolean;
 };
 
-export function SidebarDrawer({ active, onNavigate, isOpen, onClose, onOpenTour }: SidebarDrawerProps) {
-  const router = useRouter();
-  const supabase = createClient();
-
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
-    router.push("/login");
-  };
+export function SidebarDrawer({
+  active,
+  onNavigate,
+  isOpen,
+  onClose,
+  onOpenTour,
+  onLogout,
+  isLoggingOut = false,
+}: SidebarDrawerProps) {
 
   return (
     <AnimatePresence>
@@ -102,14 +103,12 @@ export function SidebarDrawer({ active, onNavigate, isOpen, onClose, onOpenTour 
                 <span>App Walkthrough</span>
               </button>
               <button
-                onClick={() => {
-                  handleLogout();
-                  onClose();
-                }}
-                className="flex w-full mt-2 items-center gap-3.5 rounded-2xl px-5 py-3.5 text-left text-[14px] font-medium text-red-400/80 hover:bg-white/5 hover:text-red-400 transition-all border border-red-500/10 bg-red-500/[0.02]"
+                onClick={() => void onLogout()}
+                disabled={isLoggingOut}
+                className="flex w-full mt-2 items-center gap-3.5 rounded-2xl px-5 py-3.5 text-left text-[14px] font-medium text-red-400/80 hover:bg-white/5 hover:text-red-400 transition-all border border-red-500/10 bg-red-500/[0.02] disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 <LogOut size={20} strokeWidth={2.1} />
-                <span>Log Out</span>
+                <span>{isLoggingOut ? "Logging out..." : "Log Out"}</span>
               </button>
             </div>
           </motion.div>

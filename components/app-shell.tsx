@@ -1,6 +1,7 @@
 "use client";
 
-import { ReactNode, useState, useEffect } from "react";
+import { ReactNode, useState, useEffect, useMemo } from "react";
+import { useSWRConfig, type Cache, type ScopedMutator } from "swr";
 import { BottomNav } from "@/components/bottom-nav";
 import { TopBar } from "@/components/top-bar";
 import { SidebarDrawer } from "@/components/sidebar-drawer";
@@ -9,10 +10,113 @@ import { OnboardingModal } from "@/components/onboarding-modal";
 import { WatchlistDrawer } from "@/components/watchlist-drawer";
 import { VeloraVideoLogo } from "@/components/ui/velora-video-logo";
 import type { NavKey } from "@/lib/types";
-import { Atom, LayoutDashboard, FileText, PieChart, HelpCircle, LogOut, Sparkles } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { Atom, LayoutDashboard, FileText, PieChart, HelpCircle, LogOut } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { cn } from "@/lib/utils";
+
+const SUPABASE_AUTH_KEY_PATTERN = /^(sb-|supabase)/i;
+
+/**
+ * Expire all Supabase auth cookies (including chunked tokens), clear any
+ * Supabase keys from Web Storage, and optionally purge the SWR cache so a
+ * signed-out session or cached user data cannot silently restore on reload.
+ */
+export async function clearSupabaseBrowserState(swr?: {
+  mutate: ScopedMutator;
+  cache: Cache<unknown>;
+}) {
+  if (typeof window === "undefined") return;
+
+  try {
+    const rawCookies = document.cookie ? document.cookie.split(";") : [];
+    const namesToClear = new Set<string>();
+
+    for (const entry of rawCookies) {
+      const eqIdx = entry.indexOf("=");
+      const rawName = (eqIdx === -1 ? entry : entry.slice(0, eqIdx)).trim();
+      if (!rawName) continue;
+
+      let decodedName = rawName;
+      try {
+        decodedName = decodeURIComponent(rawName);
+      } catch {
+        // Keep raw cookie name when malformed
+      }
+
+      if (SUPABASE_AUTH_KEY_PATTERN.test(decodedName) || SUPABASE_AUTH_KEY_PATTERN.test(rawName)) {
+        namesToClear.add(rawName);
+        namesToClear.add(decodedName);
+      }
+    }
+
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    if (supabaseUrl) {
+      try {
+        const projectRef = new URL(supabaseUrl).hostname.split(".")[0];
+        if (projectRef) {
+          const baseKey = `sb-${projectRef}-auth-token`;
+          namesToClear.add(baseKey);
+          namesToClear.add(`${baseKey}-code-verifier`);
+          namesToClear.add(`${baseKey}-user`);
+          for (let i = 0; i < 10; i++) {
+            namesToClear.add(`${baseKey}.${i}`);
+          }
+        }
+      } catch {
+        // Ignore malformed URL
+      }
+    }
+
+    const currentPath = window.location.pathname || "/";
+    const paths = currentPath === "/" ? ["/"] : ["/", currentPath];
+    const hostname = window.location.hostname;
+    const domains: Array<string | null> = [null];
+
+    if (hostname && hostname !== "localhost" && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) {
+      domains.push(hostname, `.${hostname}`);
+      const parts = hostname.split(".");
+      if (parts.length >= 2) {
+        const rootDomain = parts.slice(-2).join(".");
+        domains.push(rootDomain, `.${rootDomain}`);
+      }
+    }
+
+    const secureFlags = window.location.protocol === "https:" ? ["", "; Secure"] : [""];
+
+    for (const name of namesToClear) {
+      for (const path of paths) {
+        for (const domain of domains) {
+          for (const secure of secureFlags) {
+            const domainAttr = domain ? `; Domain=${domain}` : "";
+            document.cookie = `${name}=; Path=${path}${domainAttr}; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; SameSite=Lax${secure}`;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error("[auth] Failed clearing Supabase cookies:", err);
+  }
+
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    try {
+      for (let i = storage.length - 1; i >= 0; i--) {
+        const key = storage.key(i);
+        if (key && SUPABASE_AUTH_KEY_PATTERN.test(key)) {
+          storage.removeItem(key);
+        }
+      }
+    } catch {
+      // Ignore storage access errors in restricted contexts
+    }
+  }
+
+  if (swr) {
+    for (const key of Array.from(swr.cache.keys())) {
+      swr.cache.delete(key);
+    }
+    await swr.mutate(() => true, undefined, { revalidate: false }).catch(() => undefined);
+  }
+}
 
 const navItems = [
   { key: "research" as NavKey, label: "Research", icon: Atom },
@@ -42,9 +146,10 @@ export function AppShell({
   const [searchOpen, setSearchOpen] = useState(false);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [watchlistOpen, setWatchlistOpen] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
-  const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
+  const { mutate, cache } = useSWRConfig();
 
   useEffect(() => {
     // Check if it's the first visit to open tour automatically
@@ -56,8 +161,42 @@ export function AppShell({
   }, []);
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
-    router.push("/login");
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+
+    try {
+      await supabase.auth.stopAutoRefresh().catch(() => undefined);
+
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      const signOutPromise = supabase.auth.signOut({ scope: "global" });
+      const timeoutPromise = new Promise<{ error: Error }>((resolve) => {
+        timeoutId = setTimeout(
+          () => resolve({ error: new Error("Timed out waiting for global signOut") }),
+          5000
+        );
+      });
+
+      const { error } = await Promise.race([signOutPromise, timeoutPromise]);
+      if (timeoutId) clearTimeout(timeoutId);
+
+      if (error) {
+        console.error("[auth] Global signOut failed:", error);
+        const { error: localError } = await supabase.auth.signOut({ scope: "local" });
+        if (localError) {
+          console.error("[auth] Local signOut failed:", localError);
+        }
+      }
+    } catch (err) {
+      console.error("[auth] Unexpected error during signOut:", err);
+      try {
+        await supabase.auth.signOut({ scope: "local" });
+      } catch (localErr) {
+        console.error("[auth] Local signOut fallback failed:", localErr);
+      }
+    } finally {
+      await clearSupabaseBrowserState({ mutate, cache });
+      window.location.assign("/login");
+    }
   };
 
   return (
@@ -124,14 +263,15 @@ export function AppShell({
 
               {/* Logout */}
               <button
-                onClick={handleLogout}
-                className="flex items-center h-11 w-full rounded-xl transition-all border border-red-500/10 bg-red-500/[0.02] text-red-400/80 hover:text-red-400 hover:bg-red-500/10 px-3 gap-3.5 min-w-max text-left"
+                onClick={() => void handleLogout()}
+                disabled={isLoggingOut}
+                className="flex items-center h-11 w-full rounded-xl transition-all border border-red-500/10 bg-red-500/[0.02] text-red-400/80 hover:text-red-400 hover:bg-red-500/10 px-3 gap-3.5 min-w-max text-left disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 <div className="h-5 w-5 flex items-center justify-center shrink-0">
                   <LogOut size={18} strokeWidth={2} />
                 </div>
                 <span className="text-[13.5px] font-medium whitespace-nowrap opacity-0 group-hover/sidebar:opacity-100 transition-all duration-150 translate-x-[-6px] group-hover/sidebar:translate-x-0 pointer-events-none group-hover/sidebar:pointer-events-auto">
-                  Log Out
+                  {isLoggingOut ? "Logging out..." : "Log Out"}
                 </span>
               </button>
             </div>
@@ -177,6 +317,8 @@ export function AppShell({
           isOpen={drawerOpen}
           onClose={() => setDrawerOpen(false)}
           onOpenTour={() => setOnboardingOpen(true)}
+          onLogout={handleLogout}
+          isLoggingOut={isLoggingOut}
         />
 
         <OnboardingModal
