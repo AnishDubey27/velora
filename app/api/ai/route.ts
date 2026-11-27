@@ -8,6 +8,8 @@ import { getEnv } from "@/lib/env";
 import { DEFAULT_MODEL, NVIDIA_API_URL } from "@/lib/nvidia";
 import { tavilySearch, isTavilyConfigured } from "@/lib/tavily";
 import { createCostBasisStreamGuard } from "@/lib/cost-basis-guard";
+import { getSkillById } from "@/lib/skills-catalog";
+import { checkRateLimit, getClientIp, rateLimitHeaders } from "@/lib/rate-limit";
 import {
   SUPPORTED_INDICES,
   getMarketSessionStatus,
@@ -161,13 +163,206 @@ class RepetitionGuard {
   }
 }
 
+const MAX_MESSAGES_COUNT = 50;
+const MAX_MESSAGE_CONTENT_LENGTH = 32_000;
+const MIN_TEMPERATURE = 0.0;
+const MAX_TEMPERATURE = 1.0;
+const MIN_TOKENS = 1;
+const MAX_TOKENS = 4096;
+const USER_RATE_LIMIT = { limit: 20, windowMs: 60_000 };
+const IP_RATE_LIMIT = { limit: 30, windowMs: 60_000 };
+
 export async function POST(request: Request) {
   try {
-    const payload = await request.json();
-    const model = payload?.model || DEFAULT_MODEL;
+    // 0a. Enforce valid Supabase session
+    const authResult = await (async () => {
+      try {
+        const cookieStore = await cookies();
+        const supabase = createClient(cookieStore);
+        const {
+          data: { user },
+          error: authError,
+        } = await supabase.auth.getUser();
 
-    if (!Array.isArray(payload?.messages) || payload.messages.length === 0) {
+        if (authError || !user) {
+          return null;
+        }
+        return { user, supabase };
+      } catch (authErr) {
+        console.error("[/api/ai] Supabase session verification failed:", authErr);
+        return null;
+      }
+    })();
+
+    if (!authResult) {
+      return NextResponse.json(
+        { error: "Unauthorized. Please sign in." },
+        { status: 401 }
+      );
+    }
+    const { user: authenticatedUser, supabase: supabaseClient } = authResult;
+
+    // 0b. Rate limiting per authenticated user and client IP
+    const userLimitResult = checkRateLimit(
+      `ai:user:${authenticatedUser.id}`,
+      USER_RATE_LIMIT
+    );
+    if (!userLimitResult.allowed) {
+      return NextResponse.json(
+        {
+          error: "Too many AI requests. Please wait before trying again.",
+          retryAfterSeconds: userLimitResult.retryAfterSeconds,
+        },
+        { status: 429, headers: rateLimitHeaders(userLimitResult) }
+      );
+    }
+
+    const clientIp = getClientIp(request);
+    if (clientIp !== "unknown") {
+      const ipLimitResult = checkRateLimit(`ai:ip:${clientIp}`, IP_RATE_LIMIT);
+      if (!ipLimitResult.allowed) {
+        return NextResponse.json(
+          {
+            error: "Too many requests from this network. Please wait before trying again.",
+            retryAfterSeconds: ipLimitResult.retryAfterSeconds,
+          },
+          { status: 429, headers: rateLimitHeaders(ipLimitResult) }
+        );
+      }
+    }
+
+    // 0c. Parse & validate request payload
+    let payload: Record<string, unknown>;
+    try {
+      const parsedBody = await request.json();
+      if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+        return NextResponse.json(
+          { error: "Request body must be a JSON object" },
+          { status: 400 }
+        );
+      }
+      payload = parsedBody as Record<string, unknown>;
+    } catch (parseErr) {
+      console.error("[/api/ai] Failed to parse JSON request body:", parseErr);
+      return NextResponse.json(
+        { error: "Invalid JSON request body" },
+        { status: 400 }
+      );
+    }
+
+    if (
+      payload.model !== undefined &&
+      payload.model !== null &&
+      typeof payload.model !== "string"
+    ) {
+      return NextResponse.json(
+        { error: "Invalid 'model' field: must be a string" },
+        { status: 400 }
+      );
+    }
+    const model =
+      typeof payload.model === "string" && payload.model.trim()
+        ? payload.model.trim()
+        : DEFAULT_MODEL;
+
+    // Validate skillId against server-side allowlist (client systemPrompt is never accepted)
+    let selectedSkill: ReturnType<typeof getSkillById>;
+    if (payload.skillId !== undefined && payload.skillId !== null) {
+      if (typeof payload.skillId !== "string") {
+        return NextResponse.json(
+          { error: "Invalid 'skillId' field: must be a string" },
+          { status: 400 }
+        );
+      }
+      const trimmedSkillId = payload.skillId.trim();
+      if (trimmedSkillId.length > 0) {
+        selectedSkill = getSkillById(trimmedSkillId);
+        if (!selectedSkill) {
+          return NextResponse.json(
+            { error: `Unknown or disallowed skillId: ${trimmedSkillId}` },
+            { status: 400 }
+          );
+        }
+      }
+    }
+
+    // Validate & clamp temperature and max_tokens
+    let clampedTemperature: number | undefined;
+    if (payload.temperature !== undefined && payload.temperature !== null) {
+      if (
+        typeof payload.temperature !== "number" ||
+        !Number.isFinite(payload.temperature)
+      ) {
+        return NextResponse.json(
+          { error: "Invalid 'temperature' field: must be a finite number" },
+          { status: 400 }
+        );
+      }
+      clampedTemperature = Math.min(
+        MAX_TEMPERATURE,
+        Math.max(MIN_TEMPERATURE, payload.temperature)
+      );
+    }
+
+    let clampedMaxTokens = MAX_TOKENS;
+    if (payload.max_tokens !== undefined && payload.max_tokens !== null) {
+      if (
+        typeof payload.max_tokens !== "number" ||
+        !Number.isFinite(payload.max_tokens)
+      ) {
+        return NextResponse.json(
+          { error: "Invalid 'max_tokens' field: must be a finite number" },
+          { status: 400 }
+        );
+      }
+      clampedMaxTokens = Math.min(
+        MAX_TOKENS,
+        Math.max(MIN_TOKENS, Math.trunc(payload.max_tokens))
+      );
+    }
+
+    if (!Array.isArray(payload.messages) || payload.messages.length === 0) {
       return NextResponse.json({ error: "Missing or invalid 'messages' array" }, { status: 400 });
+    }
+    if (payload.messages.length > MAX_MESSAGES_COUNT) {
+      return NextResponse.json(
+        { error: `Too many messages (maximum ${MAX_MESSAGES_COUNT} allowed)` },
+        { status: 400 }
+      );
+    }
+
+    const rawMessages: ChatMessage[] = [];
+    for (const item of payload.messages) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return NextResponse.json(
+          { error: "Each message must be an object with 'role' and 'content'" },
+          { status: 400 }
+        );
+      }
+      const msg = item as Record<string, unknown>;
+      if (msg.role !== "user" && msg.role !== "assistant") {
+        return NextResponse.json(
+          { error: "Invalid message role; only 'user' and 'assistant' are allowed" },
+          { status: 400 }
+        );
+      }
+      if (typeof msg.content !== "string" || msg.content.length > MAX_MESSAGE_CONTENT_LENGTH) {
+        return NextResponse.json(
+          { error: `Invalid message content; must be a string up to ${MAX_MESSAGE_CONTENT_LENGTH} characters` },
+          { status: 400 }
+        );
+      }
+      const trimmedContent = msg.content.trim();
+      if (!trimmedContent) {
+        return NextResponse.json(
+          { error: "Message content must not be empty" },
+          { status: 400 }
+        );
+      }
+      rawMessages.push({
+        role: msg.role,
+        content: msg.content,
+      });
     }
 
     const apiKey = getEnv('NVIDIA_API_KEY');
@@ -178,12 +373,13 @@ export async function POST(request: Request) {
       );
     }
 
-    const rawMessages: ChatMessage[] = payload.messages.map((m: any) => ({
-      role: m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "system",
-      content: String(m.content || "")
-    }));
-
     const userMessages = rawMessages.filter((m) => m.role === "user");
+    if (userMessages.length === 0) {
+      return NextResponse.json(
+        { error: "At least one 'user' message is required" },
+        { status: 400 }
+      );
+    }
     const lastUserMsg = userMessages[userMessages.length - 1]?.content || "";
 
     const verifiedDataDates: string[] = [];
@@ -197,27 +393,17 @@ export async function POST(request: Request) {
     let unquotedPortfolioSymbols: string[] = [];
     let userTotalPortfolioValue = 0;
     let userTotalCostBasis = 0;
-    let isUserAuthenticated = false;
     let portfolioContextMsg: ChatMessage | null = null;
 
-    // 1. Fetch Portfolio Context
+    // 1. Fetch Portfolio Context (strictly for authenticated Supabase user)
     try {
-      const cookieStore = await cookies();
-      const supabase = createClient(cookieStore);
-      const { data: { user } } = await supabase.auth.getUser();
-      
-      let userHoldings: any[] | null = null;
-      if (user) {
-        isUserAuthenticated = true;
-        const { data: holdings } = await supabase
-          .from('holdings')
-          .select('symbol, name, shares, purchase_price')
-          .eq('user_id', user.id);
-        userHoldings = holdings;
-      }
+      const { data: userHoldings, error: holdingsError } = await supabaseClient
+        .from('holdings')
+        .select('symbol, name, shares, purchase_price')
+        .eq('user_id', authenticatedUser.id);
 
-      if (!userHoldings && Array.isArray(payload?.holdings) && payload.holdings.length > 0) {
-        userHoldings = payload.holdings;
+      if (holdingsError) {
+        console.error(`[/api/ai] Failed to fetch holdings for user ${authenticatedUser.id}:`, holdingsError);
       }
 
       if (userHoldings && userHoldings.length > 0) {
@@ -225,7 +411,7 @@ export async function POST(request: Request) {
         const finnhubKey = getEnv('FINNHUB_API_KEY');
         
         const rawAnalyzed: AnalyzedHolding[] = await Promise.all(
-          userHoldings.map(async (h) => {
+          userHoldings.map(async (h: { symbol?: string; name?: string; shares?: number | string; purchase_price?: number | string }) => {
               const symbol = String(h.symbol || "").trim().toUpperCase();
               const shares = Number(h.shares) || 0;
               const purchasePrice = Number(h.purchase_price) || 0;
@@ -1048,8 +1234,8 @@ IMPORTANT COMPLIANCE NOTICE: Velora provides market intelligence and quantitativ
       { role: "system", content: baseSystemPrompt }
     ];
 
-    if (typeof payload?.systemPrompt === "string" && payload.systemPrompt.trim()) {
-      messages.push({ role: "system", content: payload.systemPrompt.trim() });
+    if (selectedSkill) {
+      messages.push({ role: "system", content: selectedSkill.systemPrompt });
     }
     if (portfolioContextMsg) {
       messages.push(portfolioContextMsg);
@@ -1092,16 +1278,9 @@ ${costBasisOnlyTable}
     } else if (isPortfolioQuery && userAnalyzedHoldings.length === 0) {
       messages.push({
         role: "system",
-        content: isUserAuthenticated
-          ? `MANDATORY DIRECTIVE FOR EMPTY PORTFOLIO (0 HOLDINGS):
+        content: `MANDATORY DIRECTIVE FOR EMPTY PORTFOLIO (0 HOLDINGS):
 The user is signed in and requesting a portfolio health check or portfolio review, but their portfolio currently has 0 holdings (nothing to check yet).
 1. State clearly, directly, and helpfully that their portfolio currently has no holdings to analyze, and invite them to add positions in the Portfolio tab.
-2. DO NOT output any quantitative metrics table, valuation table, or snapshot table. Completely OMIT any Markdown table from your entire response.
-3. NEVER emit any "Previous Session Close" rows, single-ticker trading day metrics, or "N/A" anywhere in your answer.
-4. Omit trade setup blocks and technical price levels.`
-          : `MANDATORY DIRECTIVE FOR UNAUTHENTICATED PORTFOLIO QUERY:
-The user is requesting a portfolio health check or portfolio review, but they are not signed in yet, so no portfolio holdings are accessible in this session.
-1. State clearly, directly, and helpfully that no portfolio data is available because they are not signed in yet, and invite them to sign in via the Portfolio tab to analyze their holdings.
 2. DO NOT output any quantitative metrics table, valuation table, or snapshot table. Completely OMIT any Markdown table from your entire response.
 3. NEVER emit any "Previous Session Close" rows, single-ticker trading day metrics, or "N/A" anywhere in your answer.
 4. Omit trade setup blocks and technical price levels.`
@@ -1158,10 +1337,8 @@ The user is requesting a portfolio health check or portfolio review, but they ar
         const requestBody: any = {
           model: attemptModel,
           messages,
-          temperature: typeof payload?.temperature === "number"
-            ? payload.temperature
-            : (isMiniMax ? 0.4 : 0.2),
-          max_tokens: typeof payload?.max_tokens === "number" ? payload.max_tokens : 4096,
+          temperature: clampedTemperature ?? (isMiniMax ? 0.4 : 0.2),
+          max_tokens: clampedMaxTokens,
           stream: true,
           // CRITICAL: Unconditionally disable thinking across models so reasoning doesn't burn budget
           chat_template_kwargs: { enable_thinking: false },

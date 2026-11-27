@@ -22,7 +22,7 @@ type Message = {
 };
 
 export type SkillContext = {
-  systemPrompt: string;
+  skillId: string;
   displayMessage: string;
   hiddenPrompt: string;
   suggestions: string[];
@@ -349,7 +349,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
   const [isLoading, setIsLoading] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [activeSuggestions, setActiveSuggestions] = useState<{ label: string; icon?: string }[]>([]);
-  const [activeSystemPrompt, setActiveSystemPrompt] = useState<string>("");
+  const [activeSkillId, setActiveSkillId] = useState<string>("");
   const [selectedModel, setSelectedModel] = useState<string>(() => {
     if (typeof window !== "undefined") {
       try {
@@ -394,6 +394,8 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
   const handleClearHistory = () => {
     setMessages([]);
     setThoughtDurations({});
+    setActiveSkillId("");
+    setActiveSuggestions([]);
     try {
       localStorage.removeItem(CHAT_STORAGE_KEY);
     } catch {}
@@ -413,12 +415,12 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
     // Skill context takes priority
     if (skillContext && submittedPromptRef.current !== skillContext.displayMessage) {
       submittedPromptRef.current = skillContext.displayMessage;
-      setActiveSystemPrompt(skillContext.systemPrompt);
+      setActiveSkillId(skillContext.skillId);
       setActiveSuggestions(skillContext.suggestions.map(s => ({ label: s })));
       sendMessageWithHiddenContext(
         skillContext.displayMessage,
         skillContext.hiddenPrompt,
-        skillContext.systemPrompt
+        skillContext.skillId
       );
       return;
     }
@@ -502,7 +504,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
     }
   };
 
-  const sendMessageWithHiddenContext = async (displayContent: string, hiddenPrompt: string, systemPrompt: string) => {
+  const sendMessageWithHiddenContext = async (displayContent: string, hiddenPrompt: string, skillId?: string) => {
     if (isLoading) return;
 
     requestStartTimeRef.current = performance.now();
@@ -523,9 +525,12 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
         { role: "user", content: hiddenPrompt }
       ];
 
-      const body: any = { messages: apiMessages, model: selectedModel };
-      if (systemPrompt) {
-        body.systemPrompt = systemPrompt;
+      const body: { messages: Message[]; model: string; skillId?: string } = {
+        messages: apiMessages,
+        model: selectedModel,
+      };
+      if (skillId) {
+        body.skillId = skillId;
       }
 
       const res = await fetch("/api/ai", {
@@ -535,8 +540,11 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
         signal: controller.signal,
       });
 
-      if (!res.ok && res.headers.get("content-type")?.includes("application/json")) {
+      if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          throw new Error(errJson.error || "Unauthorized. Please sign in to continue.");
+        }
         throw new Error(errJson.error || `Server returned HTTP ${res.status}`);
       }
 
@@ -628,10 +636,15 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
     abortControllerRef.current = controller;
 
     try {
-      const apiMessages = newMessages.filter(m => m.content.trim() !== "");
-      const body: any = { messages: apiMessages, model: selectedModel };
-      if (activeSystemPrompt) {
-        body.systemPrompt = activeSystemPrompt;
+      const apiMessages = newMessages.filter(
+        (m) => (m.role === "user" || m.role === "assistant") && m.content.trim() !== ""
+      );
+      const body: { messages: Message[]; model: string; skillId?: string } = {
+        messages: apiMessages,
+        model: selectedModel,
+      };
+      if (activeSkillId) {
+        body.skillId = activeSkillId;
       }
 
       const res = await fetch("/api/ai", {
@@ -641,8 +654,11 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
         signal: controller.signal,
       });
 
-      if (!res.ok && res.headers.get("content-type")?.includes("application/json")) {
+      if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          throw new Error(errJson.error || "Unauthorized. Please sign in to continue.");
+        }
         throw new Error(errJson.error || `Server returned HTTP ${res.status}`);
       }
 
