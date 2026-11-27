@@ -83,8 +83,8 @@ async function fetchSingleQuote(symbol: string, finnhubKey: string | undefined):
           return entry;
         }
       }
-    } catch {
-      // Fall through to Yahoo Finance fallback
+    } catch (err) {
+      console.error("[/api/portfolio] Finnhub quote fetch failed for", sym, err);
     }
   }
 

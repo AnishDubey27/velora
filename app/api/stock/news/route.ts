@@ -93,8 +93,8 @@ export async function GET(request: Request) {
   if (isIndianExchangeSymbol(symbol)) {
     try {
       return NextResponse.json(await getYahooNews(symbol));
-    } catch {
-      // Fall through
+    } catch (err) {
+      console.error("[/api/stock/news] Yahoo news fetch failed for", symbol, err);
     }
   }
 

@@ -31,6 +31,7 @@ export async function GET() {
 
     return NextResponse.json({ items: data ?? [] });
   } catch (error) {
+    console.error("[/api/watchlist GET]", error);
     return NextResponse.json(
       {
         error:
@@ -89,6 +90,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ item: data }, { status: 201 });
   } catch (error) {
+    console.error("[/api/watchlist POST]", error);
     return NextResponse.json(
       {
         error:
@@ -139,6 +141,7 @@ export async function DELETE(request: Request) {
 
     return NextResponse.json({ success: true });
   } catch (error) {
+    console.error("[/api/watchlist DELETE]", error);
     return NextResponse.json(
       {
         error:

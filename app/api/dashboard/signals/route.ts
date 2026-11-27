@@ -60,9 +60,9 @@ export async function GET(request: Request) {
 
   try {
     const [quoteRaw, priceTargetRaw, recommendationRaw] = await Promise.all([
-      fetchJson(quoteUrl, { cache: "no-store" }).catch(() => null),
-      fetchJson(priceTargetUrl, { cache: "no-store" }).catch(() => null),
-      fetchJson(recommendationUrl, { cache: "no-store" }).catch(() => null),
+      fetchJson(quoteUrl, { cache: "no-store" }).catch((err: unknown) => { console.error("[/api/dashboard/signals] Quote fetch failed for", symbol, err); return null; }),
+      fetchJson(priceTargetUrl, { cache: "no-store" }).catch((err: unknown) => { console.error("[/api/dashboard/signals] Price target fetch failed for", symbol, err); return null; }),
+      fetchJson(recommendationUrl, { cache: "no-store" }).catch((err: unknown) => { console.error("[/api/dashboard/signals] Recommendation fetch failed for", symbol, err); return null; }),
     ]);
 
     const currentPrice = toNumber(quoteRaw?.c);
@@ -105,6 +105,7 @@ export async function GET(request: Request) {
       },
     });
   } catch (error) {
+    console.error("[/api/dashboard/signals] Unexpected error for", symbol, ":", error);
     return NextResponse.json(
       { asOf, symbol, error: error instanceof Error ? error.message : "Failed to load signals." },
       { status: 502 }

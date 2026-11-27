@@ -50,13 +50,13 @@ export async function GET() {
           FINNHUB_KEY
         )}`,
         { cache: "no-store" }
-      ).catch(() => ({ economicCalendar: [] })),
+      ).catch((err: unknown) => { console.error("[/api/dashboard/events] Economic calendar fetch failed:", err); return { economicCalendar: [] }; }),
       fetchJson(
         `https://finnhub.io/api/v1/calendar/earnings?from=${from}&to=${to}&international=false&token=${encodeURIComponent(
           FINNHUB_KEY
         )}`,
         { cache: "no-store" }
-      ).catch(() => ({ earningsCalendar: [] })),
+      ).catch((err: unknown) => { console.error("[/api/dashboard/events] Earnings calendar fetch failed:", err); return { earningsCalendar: [] }; }),
     ]);
 
     const economic = (economicRaw?.economicCalendar ?? [])
@@ -90,6 +90,7 @@ export async function GET() {
 
     return NextResponse.json({ asOf, range: { from, to }, economic, earnings });
   } catch (error) {
+    console.error("[/api/dashboard/events] Unexpected error:", error);
     return NextResponse.json(
       { asOf, range: { from, to }, economic: [], earnings: [], error: error instanceof Error ? error.message : "Failed to load events." },
       { status: 502 }

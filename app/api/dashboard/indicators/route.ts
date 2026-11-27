@@ -63,7 +63,8 @@ async function getSp500() {
       changePercent: toNumber(data?.dp),
       source: "Finnhub",
     };
-  } catch {
+  } catch (err) {
+    console.error("[/api/dashboard/indicators] Finnhub SPY quote fetch failed:", err);
     return { symbol: "SPY", price: null, changePercent: null, source: "Finnhub" };
   }
 }
@@ -92,6 +93,7 @@ export async function GET() {
     const [sp500, bitcoin] = await Promise.all([getSp500(), getBitcoin()]);
     return NextResponse.json({ asOf: new Date().toISOString(), sp500, bitcoin });
   } catch (error) {
+    console.error("[/api/dashboard/indicators] Unexpected error:", error);
     return NextResponse.json(
       {
         error: error instanceof Error ? error.message : "Failed to load indicators.",
