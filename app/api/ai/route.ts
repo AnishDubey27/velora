@@ -5,7 +5,11 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createClient } from "@/utils/supabase/server";
 import { getEnv } from "@/lib/env";
-import { DEFAULT_MODEL, NVIDIA_API_URL } from "@/lib/nvidia";
+import {
+  getNvidiaFallbackChain,
+  NVIDIA_API_URL,
+  resolveNvidiaModel,
+} from "@/lib/nvidia";
 import { tavilySearch, isTavilyConfigured } from "@/lib/tavily";
 import { createCostBasisStreamGuard } from "@/lib/cost-basis-guard";
 import { getSkillById } from "@/lib/skills-catalog";
@@ -260,10 +264,7 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    const model =
-      typeof payload.model === "string" && payload.model.trim()
-        ? payload.model.trim()
-        : DEFAULT_MODEL;
+    const model = resolveNvidiaModel(payload.model);
 
     // Validate skillId against server-side allowlist (client systemPrompt is never accepted)
     let selectedSkill: ReturnType<typeof getSkillById>;
@@ -726,10 +727,10 @@ CRITICAL RULES FOR PARTIAL QUOTE AVAILABILITY:
           detectedTickers.map(async (sym) => {
             try {
               const [quoteRes, profileRes, metricRes, targetRes] = await Promise.all([
-                fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(finnhubKey)}`, { cache: "no-store", signal: AbortSignal.timeout(3500) }).then(r => r.ok ? r.json() : null).catch(() => null),
-                fetch(`https://finnhub.io/api/v1/stock/profile2?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(finnhubKey)}`, { cache: "no-store", signal: AbortSignal.timeout(3500) }).then(r => r.ok ? r.json() : null).catch(() => null),
-                fetch(`https://finnhub.io/api/v1/stock/metric?symbol=${encodeURIComponent(sym)}&metric=all&token=${encodeURIComponent(finnhubKey)}`, { cache: "no-store", signal: AbortSignal.timeout(3500) }).then(r => r.ok ? r.json() : null).catch(() => null),
-                fetch(`https://finnhub.io/api/v1/stock/price-target?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(finnhubKey)}`, { cache: "no-store", signal: AbortSignal.timeout(3500) }).then(r => r.ok ? r.json() : null).catch(() => null),
+                fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(finnhubKey)}`, { cache: "no-store", signal: AbortSignal.timeout(3500) }).then(r => r.ok ? r.json() : null).catch((err) => { console.error(`[/api/ai] Finnhub quote fetch failed for ${sym}:`, err); return null; }),
+                fetch(`https://finnhub.io/api/v1/stock/profile2?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(finnhubKey)}`, { cache: "no-store", signal: AbortSignal.timeout(3500) }).then(r => r.ok ? r.json() : null).catch((err) => { console.error(`[/api/ai] Finnhub profile2 fetch failed for ${sym}:`, err); return null; }),
+                fetch(`https://finnhub.io/api/v1/stock/metric?symbol=${encodeURIComponent(sym)}&metric=all&token=${encodeURIComponent(finnhubKey)}`, { cache: "no-store", signal: AbortSignal.timeout(3500) }).then(r => r.ok ? r.json() : null).catch((err) => { console.error(`[/api/ai] Finnhub metric fetch failed for ${sym}:`, err); return null; }),
+                fetch(`https://finnhub.io/api/v1/stock/price-target?symbol=${encodeURIComponent(sym)}&token=${encodeURIComponent(finnhubKey)}`, { cache: "no-store", signal: AbortSignal.timeout(3500) }).then(r => r.ok ? r.json() : null).catch((err) => { console.error(`[/api/ai] Finnhub price-target fetch failed for ${sym}:`, err); return null; }),
               ]);
 
               if (!quoteRes || typeof quoteRes.c !== "number" || quoteRes.c <= 0) {
@@ -1076,14 +1077,18 @@ When asked "What is today's date / latest session you have data for?", you MUST 
                         isHistorical = true;
                       }
                     }
-                  } catch {}
+                  } catch (dateErr) {
+                    console.error("[/api/ai] Failed to parse Tavily published_date:", dateErr);
+                  }
                 }
 
                 let publisher = "Web";
                 try {
                   const host = new URL(r.url).hostname.replace(/^www\./, "");
                   publisher = host.split('.')[0].toUpperCase();
-                } catch {}
+                } catch (urlErr) {
+                  console.error("[/api/ai] Failed to parse Tavily result URL:", urlErr);
+                }
 
                 const dateTag = dateStr ? ` — ${dateStr}${isHistorical ? " [HISTORICAL ARTICLE — DO NOT CITE AS TODAY'S SESSION]" : ""}` : "";
                 return `• [${publisher} / ${r.title}](${r.url})${dateTag}\n  Summary: ${r.content}`;
@@ -1121,7 +1126,9 @@ When asked "What is today's date / latest session you have data for?", you MUST 
                     try {
                       const host = new URL(r.url).hostname.replace(/^www\./, "");
                       publisher = host.split('.')[0].toUpperCase();
-                    } catch {}
+                    } catch (urlErr) {
+                      console.error("[/api/ai] Failed to parse Brave result URL:", urlErr);
+                    }
                     return `• [${publisher} / ${r.title}](${r.url})\n  Summary: ${r.description}`;
                   })
                   .join("\n\n");
@@ -1298,16 +1305,8 @@ The user is signed in and requesting a portfolio health check or portfolio revie
     messages.push(...rawMessages);
 
     // ── Model Selection & Fallback Hierarchy ─────────────────────────
-    const isDeepMode = model.includes("minimax") || model === "deep";
-    const modelsToTry = isDeepMode
-      ? [
-          "minimaxai/minimax-m3.1-flash",          // Primary Deep analyst
-          "nvidia/nemotron-3.5-lightning-30b-a3b", // Fallback 1: Fast reasoning
-        ]
-      : [
-          "nvidia/nemotron-3.5-bolt-e4b",          // Primary Fast: instant answers
-          "minimaxai/minimax-m3.1-flash",          // Fallback 1: Deep analyst
-        ];
+    const modelsToTry = getNvidiaFallbackChain(model);
+    const isDeepMode = modelsToTry[0] === "minimaxai/minimax-m3.1-flash";
 
     let selectedModel = "";
     let selectedReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -1356,7 +1355,10 @@ The user is signed in and requesting a portfolio health check or portfolio revie
 
         if (!res.ok || !res.body) {
           clearTimeout(firstTokenTimer);
-          const errText = await res.text().catch(() => "");
+          const errText = await res.text().catch((textErr) => {
+            console.error(`[/api/ai] Failed to read NVIDIA error body for ${attemptModel}:`, textErr);
+            return "";
+          });
           console.warn(`Attempt with ${attemptModel} returned HTTP ${res.status}: ${errText.slice(0, 150)}`);
           lastError = errText || `Status ${res.status}`;
           continue;
@@ -1406,7 +1408,9 @@ The user is signed in and requesting a portfolio health check or portfolio revie
                     break;
                   }
                 }
-              } catch {}
+              } catch (parseErr) {
+                console.error(`[/api/ai] Failed to parse prebuffer SSE chunk from ${attemptModel}:`, parseErr);
+              }
             }
           }
         }
@@ -1415,7 +1419,11 @@ The user is signed in and requesting a portfolio health check or portfolio revie
 
         if (!foundFirstVisibleToken) {
           console.warn(`[First-Token Guard] Model ${attemptModel} completed without emitting visible content tokens! Falling back.`);
-          try { await reader.cancel(); } catch {}
+          try {
+            await reader.cancel();
+          } catch (cancelErr) {
+            console.error(`[/api/ai] Failed to cancel reader for ${attemptModel}:`, cancelErr);
+          }
           continue;
         }
 
@@ -1488,10 +1496,16 @@ The user is signed in and requesting a portfolio health check or portfolio revie
             }
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
             controller.close();
-          } catch {}
+          } catch (finalizeErr) {
+            console.error(`[/api/ai] Failed to finalize SSE stream for ${activeModel}:`, finalizeErr);
+          }
           try {
-            activeReader.cancel().catch(() => {});
-          } catch {}
+            activeReader.cancel().catch((cancelErr) => {
+              console.error(`[/api/ai] Failed to cancel activeReader for ${activeModel}:`, cancelErr);
+            });
+          } catch (cancelSyncErr) {
+            console.error(`[/api/ai] Failed to initiate activeReader cancel for ${activeModel}:`, cancelSyncErr);
+          }
         };
 
         const armWatchdog = () => {
@@ -1586,8 +1600,8 @@ The user is signed in and requesting a portfolio health check or portfolio revie
                       }
                     }
                   }
-                } catch {
-                  // ignore parse errors on partial lines
+                } catch (parseErr) {
+                  console.error(`[/api/ai] Failed to parse SSE stream chunk from ${activeModel}:`, parseErr);
                 }
               }
             }
@@ -1632,6 +1646,7 @@ The user is signed in and requesting a portfolio health check or portfolio revie
       },
     });
   } catch (error) {
+    console.error("[/api/ai] Unhandled POST error:", error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Request failed." },
       { status: 502 }

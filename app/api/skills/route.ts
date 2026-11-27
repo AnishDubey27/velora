@@ -181,7 +181,8 @@ export async function GET() {
     const scores = scoreFromHeadlines(headlines);
     const popularIds = pickPopularIds(scores);
     return NextResponse.json(withPopularFlags(popularIds));
-  } catch {
+  } catch (error) {
+    console.error("[/api/skills] Failed to load dynamic popular skills:", error);
     return NextResponse.json(withPopularFlags(dayBasedPopularIds()));
   }
 }

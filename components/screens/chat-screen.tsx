@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { DEFAULT_MODEL } from "@/lib/nvidia";
+import { DEFAULT_MODEL, isAllowedNvidiaModel } from "@/lib/nvidia";
 import { BuiLoadingState } from "@/components/ui/bui-loading-state";
 import { BuiThinkingState, REAL_PIPELINE_STEPS } from "@/components/ui/bui-thinking-state";
 import { BuiStreamingText } from "@/components/ui/bui-streaming-text";
@@ -354,7 +354,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
     if (typeof window !== "undefined") {
       try {
         const saved = localStorage.getItem("velora_chat_model_v1");
-        if (saved && (saved.includes("minimax") || saved.includes("nemotron"))) {
+        if (saved && isAllowedNvidiaModel(saved)) {
           return saved;
         }
       } catch {}
