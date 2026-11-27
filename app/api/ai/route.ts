@@ -25,15 +25,17 @@ type ChatMessage = {
 
 interface AnalyzedHolding {
   symbol: string;
+  name: string;
   shares: number;
   purchasePrice: number;
-  currentPrice: number;
-  positionValue: number;
+  currentPrice: number | null;
+  hasLiveQuote: boolean;
+  positionValue: number | null;
   positionCost: number;
-  returnDollar: number;
-  returnPercent: number;
-  isProfit: boolean;
-  weightPercent: number;
+  returnDollar: number | null;
+  returnPercent: number | null;
+  isProfit: boolean | null;
+  weightPercent: number | null;
 }
 
 // ── Common Ticker Recognition Dictionary ───────────────────────────
@@ -189,6 +191,10 @@ export async function POST(request: Request) {
     let knownHoldingsSymbols: string[] = [];
     let userAnalyzedHoldings: AnalyzedHolding[] = [];
     let canonicalHoldingsTable = "";
+    let costBasisOnlyTable = "";
+    let hasAnyLivePortfolioQuotes = false;
+    let hasAllLivePortfolioQuotes = false;
+    let unquotedPortfolioSymbols: string[] = [];
     let userTotalPortfolioValue = 0;
     let userTotalCostBasis = 0;
     let isUserAuthenticated = false;
@@ -215,153 +221,224 @@ export async function POST(request: Request) {
       }
 
       if (userHoldings && userHoldings.length > 0) {
-        knownHoldingsSymbols = userHoldings.map((h: any) => h.symbol);
+        knownHoldingsSymbols = userHoldings.map((h: any) => String(h.symbol || "").trim().toUpperCase()).filter(Boolean);
         const finnhubKey = getEnv('FINNHUB_API_KEY');
         
-        let totalPortfolioValue = 0;
-        let totalCostBasis = 0;
-        
-        const rawAnalyzed = await Promise.all(
+        const rawAnalyzed: AnalyzedHolding[] = await Promise.all(
           userHoldings.map(async (h) => {
+              const symbol = String(h.symbol || "").trim().toUpperCase();
               const shares = Number(h.shares) || 0;
               const purchasePrice = Number(h.purchase_price) || 0;
-              let currentPrice = purchasePrice;
+              let currentPrice: number | null = null;
+              let hasLiveQuote = false;
               
-              if (finnhubKey) {
+              if (finnhubKey && symbol) {
                 try {
                   const quoteRes = await fetch(
-                    `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(h.symbol)}&token=${encodeURIComponent(finnhubKey)}`,
+                    `https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(symbol)}&token=${encodeURIComponent(finnhubKey)}`,
                     { cache: "no-store", signal: AbortSignal.timeout(3000) }
                   );
                   if (quoteRes.ok) {
                     const quoteData = await quoteRes.json();
-                    if (typeof quoteData?.c === "number" && quoteData.c > 0) {
+                    if (typeof quoteData?.c === "number" && Number.isFinite(quoteData.c) && quoteData.c > 0) {
                       currentPrice = quoteData.c;
+                      hasLiveQuote = true;
+                    } else {
+                      console.error(`[/api/ai] Finnhub returned invalid live quote for holding ${symbol}:`, quoteData?.c);
                     }
+                  } else {
+                    console.error(`[/api/ai] Finnhub quote request failed for holding ${symbol}: HTTP ${quoteRes.status}`);
                   }
-                } catch {
-                  // Fall back to purchase price
+                } catch (quoteErr) {
+                  console.error(`[/api/ai] Failed to fetch Finnhub quote for holding ${symbol}:`, quoteErr);
                 }
               }
               
-              const positionValue = shares * currentPrice;
               const positionCost = shares * purchasePrice;
-              const returnDollar = positionValue - positionCost;
-              const returnPercent = positionCost > 0 ? (returnDollar / positionCost) * 100 : 0;
-              const isProfit = returnDollar >= 0;
+              const positionValue = hasLiveQuote && currentPrice !== null ? shares * currentPrice : null;
+              const returnDollar = positionValue !== null ? positionValue - positionCost : null;
+              const returnPercent = returnDollar !== null
+                ? (positionCost > 0 ? (returnDollar / positionCost) * 100 : 0)
+                : null;
+              const isProfit = returnDollar !== null ? returnDollar >= 0 : null;
 
               return {
-                symbol: h.symbol,
-                name: h.name || h.symbol,
+                symbol,
+                name: h.name || symbol,
                 shares,
                 purchasePrice,
                 currentPrice,
+                hasLiveQuote,
                 positionValue,
                 positionCost,
                 returnDollar,
                 returnPercent,
                 isProfit,
-                weightPercent: 0,
+                weightPercent: null,
               };
             })
           );
 
-          for (const item of rawAnalyzed) {
-            totalPortfolioValue += item.positionValue;
-            totalCostBasis += item.positionCost;
-          }
+          type LiveAnalyzedHolding = AnalyzedHolding & {
+            currentPrice: number;
+            positionValue: number;
+            returnDollar: number;
+            returnPercent: number;
+            isProfit: boolean;
+            weightPercent: number;
+          };
 
-          for (const item of rawAnalyzed) {
-            item.weightPercent = totalPortfolioValue > 0 ? (item.positionValue / totalPortfolioValue) * 100 : 0;
-          }
+          const liveHoldings = rawAnalyzed.filter(
+            (item): item is LiveAnalyzedHolding =>
+              item.hasLiveQuote &&
+              item.currentPrice !== null &&
+              item.positionValue !== null &&
+              item.returnDollar !== null &&
+              item.returnPercent !== null &&
+              item.isProfit !== null
+          );
+          const unquotedHoldings = rawAnalyzed.filter((item) => !item.hasLiveQuote);
 
+          const totalCostBasis = rawAnalyzed.reduce((sum, item) => sum + item.positionCost, 0);
           userAnalyzedHoldings = rawAnalyzed;
-          userTotalPortfolioValue = totalPortfolioValue;
           userTotalCostBasis = totalCostBasis;
+          hasAnyLivePortfolioQuotes = liveHoldings.length > 0;
+          hasAllLivePortfolioQuotes = liveHoldings.length === rawAnalyzed.length && rawAnalyzed.length > 0;
+          unquotedPortfolioSymbols = unquotedHoldings.map((h) => h.symbol);
 
-          const totalReturnDollar = totalPortfolioValue - totalCostBasis;
-          const totalReturnPercent = totalCostBasis > 0 ? (totalReturnDollar / totalCostBasis) * 100 : 0;
-          const isTotalProfit = totalReturnDollar >= 0;
+          if (liveHoldings.length === 0) {
+            // Do NOT stamp a live data date when no live quotes were fetched.
+            userTotalPortfolioValue = 0;
 
-          const sortedByValue = [...userAnalyzedHoldings].sort((a, b) => b.positionValue - a.positionValue);
-          const winners = userAnalyzedHoldings.filter((h) => h.isProfit);
-          const losers = userAnalyzedHoldings.filter((h) => !h.isProfit);
-          const sortedWinners = [...winners].sort((a, b) => b.positionValue - a.positionValue);
-          const sortedLosers = [...losers].sort((a, b) => b.positionValue - a.positionValue);
+            const sortedByCost = [...rawAnalyzed].sort((a, b) => b.positionCost - a.positionCost);
+            costBasisOnlyTable = [
+              "| Asset | Shares | Purchase Price ($/share) | Total Cost Basis | Live Price Status |",
+              "| :--- | :--- | :--- | :--- | :--- |",
+              ...sortedByCost.map((h) =>
+                `| ${h.symbol} | ${h.shares} | $${h.purchasePrice.toFixed(2)} | $${h.positionCost.toFixed(2)} | Live quote unavailable |`
+              ),
+            ].join("\n");
 
-          // Canonical Markdown Table of Holdings (matching Portfolio Screen row-for-row)
-          canonicalHoldingsTable = [
-            "| Asset | Market Value | Total Cost Basis | Unrealized P&L | Return (%) | Weight (%) | Status |",
-            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
-            ...sortedByValue.map((h) => {
-              const sign = h.returnDollar >= 0 ? "+" : "-";
-              const pnlStr = `${sign}$${Math.abs(h.returnDollar).toFixed(2)}`;
-              const retPctStr = `${h.returnDollar >= 0 ? "+" : ""}${h.returnPercent.toFixed(2)}%`;
-              const status = h.isProfit ? "WINNER" : "UNDERPERFORMER";
-              return `| ${h.symbol} | $${h.positionValue.toFixed(2)} | $${h.positionCost.toFixed(2)} | ${pnlStr} | ${retPctStr} | ${h.weightPercent.toFixed(1)}% | ${status} |`;
-            }),
-          ].join("\n");
+            const costBasisExamples = sortedByCost
+              .filter((h) => Math.abs(h.positionCost - h.purchasePrice) > 0.02)
+              .slice(0, 3)
+              .map((h) => `${h.symbol}: Total Cost Basis is $${h.positionCost.toFixed(2)} (NEVER write "$${h.positionCost.toFixed(2)}/share" — per-share cost is $${h.purchasePrice.toFixed(2)}/share)`)
+              .join("; ");
 
-          // Top-3 and Top-5 Holdings Concentrations
-          const top3Holdings = sortedByValue.slice(0, 3);
-          const top3Value = top3Holdings.reduce((sum, h) => sum + h.positionValue, 0);
-          const top3Weight = totalPortfolioValue > 0 ? (top3Value / totalPortfolioValue) * 100 : 0;
-          const top3TickersStr = top3Holdings.map(h => `${h.symbol} ($${h.positionValue.toFixed(2)}, ${h.weightPercent.toFixed(1)}%)`).join(", ");
+            portfolioContextMsg = {
+              role: "system",
+              content: `======================================================================
+PORTFOLIO HOLDINGS CONTEXT — LIVE PRICES UNAVAILABLE (COST BASIS ONLY, RETURNS NOT COMPUTED)
+======================================================================
+• Status: Live prices unavailable — cost basis only, returns not computed.
+• Holdings Count: ${rawAnalyzed.length} positions
+• Total Portfolio Cost Basis: $${totalCostBasis.toFixed(2)}
+• Live Portfolio Market Value & Unrealized Returns: UNAVAILABLE (live quotes could not be fetched for any holding)
 
-          const top5Holdings = sortedByValue.slice(0, 5);
-          const top5Value = top5Holdings.reduce((sum, h) => sum + h.positionValue, 0);
-          const top5Weight = totalPortfolioValue > 0 ? (top5Value / totalPortfolioValue) * 100 : 0;
-          const top5TickersStr = top5Holdings.map(h => `${h.symbol} ($${h.positionValue.toFixed(2)}, ${h.weightPercent.toFixed(1)}%)`).join(", ");
+COST-BASIS-ONLY PORTFOLIO HOLDINGS TABLE:
+${costBasisOnlyTable}
 
-          // Top-3 and Top-5 Winners Concentrations
-          const top3Winners = sortedWinners.slice(0, 3);
-          const top3WinnersValue = top3Winners.reduce((sum, h) => sum + h.positionValue, 0);
-          const top3WinnersWeight = totalPortfolioValue > 0 ? (top3WinnersValue / totalPortfolioValue) * 100 : 0;
-          const top3WinnersTickersStr = top3Winners.map(h => `${h.symbol} ($${h.positionValue.toFixed(2)}, ${h.weightPercent.toFixed(1)}%)`).join(", ");
+CRITICAL GROUNDING RULES WHEN LIVE PRICES ARE UNAVAILABLE:
+1. You MUST state explicitly: "Live prices unavailable — cost basis only, returns not computed."
+2. NEVER label cost-basis figures as current market value, live portfolio value, or verified live metrics.
+3. NEVER fabricate, estimate, or infer current stock prices, market values, unrealized P&L, return percentages, portfolio weights, or WINNER / UNDERPERFORMER labels.
+4. NEVER assume a 0% return or claim current price equals purchase price.
+5. NEVER stamp a "Velora data as of" date for live portfolio pricing because no live portfolio quotes were fetched.
+6. ZERO-TOLERANCE COST BASIS VS PER-SHARE RULE: Column 4 ("Total Cost Basis") is the TOTAL dollar cost of the position, NOT a per-share price. Column 3 is the per-share purchase price.${costBasisExamples ? ` Examples: ${costBasisExamples}.` : ""}
+7. Completely OMIT any previous session close sentences, trade setup blocks, or N/A cells.
+======================================================================`
+            };
+          } else {
+            const livePortfolioValue = liveHoldings.reduce((sum, item) => sum + item.positionValue, 0);
+            const liveCostBasis = liveHoldings.reduce((sum, item) => sum + item.positionCost, 0);
 
-          const top5Winners = sortedWinners.slice(0, 5);
-          const top5WinnersValue = top5Winners.reduce((sum, h) => sum + h.positionValue, 0);
-          const top5WinnersWeight = totalPortfolioValue > 0 ? (top5WinnersValue / totalPortfolioValue) * 100 : 0;
-          const top5WinnersTickersStr = top5Winners.map(h => `${h.symbol} ($${h.positionValue.toFixed(2)}, ${h.weightPercent.toFixed(1)}%)`).join(", ");
+            for (const item of liveHoldings) {
+              item.weightPercent = livePortfolioValue > 0 ? (item.positionValue / livePortfolioValue) * 100 : 0;
+            }
 
-          // Gross gains & losses
-          const grossGains = winners.reduce((sum, h) => sum + h.returnDollar, 0);
-          const grossLosses = losers.reduce((sum, h) => sum + h.returnDollar, 0);
-          const winnersTotalVal = winners.reduce((sum, h) => sum + h.positionValue, 0);
-          const losersTotalVal = losers.reduce((sum, h) => sum + h.positionValue, 0);
-          const winnersValPct = totalPortfolioValue > 0 ? (winnersTotalVal / totalPortfolioValue) * 100 : 0;
-          const losersValPct = totalPortfolioValue > 0 ? (losersTotalVal / totalPortfolioValue) * 100 : 0;
+            userTotalPortfolioValue = livePortfolioValue;
 
-          // Underperformers individual weights breakdown
-          const underperformersWeightsList = sortedLosers.map(l =>
-            `  • ${l.symbol}: Value $${l.positionValue.toFixed(2)} (${l.weightPercent.toFixed(1)}% of total portfolio value) | Total Position Cost: $${l.positionCost.toFixed(2)} (${l.shares} shs @ $${l.purchasePrice.toFixed(2)}/share) | Return: -$${Math.abs(l.returnDollar).toFixed(2)} (${l.returnPercent.toFixed(2)}%)`
-          ).join("\n");
-          const largestLoserByWeight = sortedLosers[0]
-            ? `${sortedLosers[0].symbol} at $${sortedLosers[0].positionValue.toFixed(2)} (${sortedLosers[0].weightPercent.toFixed(1)}% of portfolio value)`
-            : "None";
+            const totalReturnDollar = livePortfolioValue - liveCostBasis;
+            const totalReturnPercent = liveCostBasis > 0 ? (totalReturnDollar / liveCostBasis) * 100 : 0;
+            const isTotalProfit = totalReturnDollar >= 0;
 
-          const winnersText = winners.length > 0
-            ? winners.map(w => `  • ${w.symbol} (${w.shares} shs): Mkt Val $${w.positionValue.toFixed(2)} (${w.weightPercent.toFixed(1)}% of port) | Total Position Cost: $${w.positionCost.toFixed(2)} (${w.shares} shs @ $${w.purchasePrice.toFixed(2)}/share) | Return: +$${w.returnDollar.toFixed(2)} (+${w.returnPercent.toFixed(2)}%) [WINNER/GAIN]`).join("\n")
-            : "  • None";
+            const sortedByValue = [...liveHoldings].sort((a, b) => b.positionValue - a.positionValue);
+            const winners = liveHoldings.filter((h) => h.isProfit);
+            const losers = liveHoldings.filter((h) => !h.isProfit);
+            const sortedWinners = [...winners].sort((a, b) => b.positionValue - a.positionValue);
+            const sortedLosers = [...losers].sort((a, b) => b.positionValue - a.positionValue);
 
-          const losersText = losers.length > 0
-            ? losers.map(l => `  • ${l.symbol} (${l.shares} shs): Mkt Val $${l.positionValue.toFixed(2)} (${l.weightPercent.toFixed(1)}% of port) | Total Position Cost: $${l.positionCost.toFixed(2)} (${l.shares} shs @ $${l.purchasePrice.toFixed(2)}/share) | Return: -$${Math.abs(l.returnDollar).toFixed(2)} (${l.returnPercent.toFixed(2)}%) [UNDERPERFORMER/LOSS]`).join("\n")
-            : "  • None";
+            // Canonical Markdown Table of Holdings (for holdings with verified live quotes)
+            canonicalHoldingsTable = [
+              "| Asset | Market Value | Total Cost Basis | Unrealized P&L | Return (%) | Weight (%) | Status |",
+              "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+              ...sortedByValue.map((h) => {
+                const sign = h.returnDollar >= 0 ? "+" : "-";
+                const pnlStr = `${sign}$${Math.abs(h.returnDollar).toFixed(2)}`;
+                const retPctStr = `${h.returnDollar >= 0 ? "+" : ""}${h.returnPercent.toFixed(2)}%`;
+                const status = h.isProfit ? "WINNER" : "UNDERPERFORMER";
+                return `| ${h.symbol} | $${h.positionValue.toFixed(2)} | $${h.positionCost.toFixed(2)} | ${pnlStr} | ${retPctStr} | ${h.weightPercent.toFixed(1)}% | ${status} |`;
+              }),
+            ].join("\n");
 
-          const costBasisExamples = sortedByValue
-            .filter((h) => Math.abs(h.positionCost - h.purchasePrice) > 0.02)
-            .slice(0, 3)
-            .map((h) => `${h.symbol}: Total Cost Basis is $${h.positionCost.toFixed(2)} (NEVER write "$${h.positionCost.toFixed(2)}/share" — per-share cost is $${h.purchasePrice.toFixed(2)}/share)`)
-            .join("; ");
+            const top3Holdings = sortedByValue.slice(0, 3);
+            const top3Value = top3Holdings.reduce((sum, h) => sum + h.positionValue, 0);
+            const top3Weight = livePortfolioValue > 0 ? (top3Value / livePortfolioValue) * 100 : 0;
+            const top3TickersStr = top3Holdings.map(h => `${h.symbol} ($${h.positionValue.toFixed(2)}, ${h.weightPercent.toFixed(1)}%)`).join(", ");
 
-          verifiedDataDates.push(new Date().toISOString().slice(0, 10));
+            const top5Holdings = sortedByValue.slice(0, 5);
+            const top5Value = top5Holdings.reduce((sum, h) => sum + h.positionValue, 0);
+            const top5Weight = livePortfolioValue > 0 ? (top5Value / livePortfolioValue) * 100 : 0;
+            const top5TickersStr = top5Holdings.map(h => `${h.symbol} ($${h.positionValue.toFixed(2)}, ${h.weightPercent.toFixed(1)}%)`).join(", ");
 
-          portfolioContextMsg = {
-            role: "system",
-            content: `======================================================================
+            const top3Winners = sortedWinners.slice(0, 3);
+            const top3WinnersValue = top3Winners.reduce((sum, h) => sum + h.positionValue, 0);
+            const top3WinnersWeight = livePortfolioValue > 0 ? (top3WinnersValue / livePortfolioValue) * 100 : 0;
+            const top3WinnersTickersStr = top3Winners.map(h => `${h.symbol} ($${h.positionValue.toFixed(2)}, ${h.weightPercent.toFixed(1)}%)`).join(", ");
+
+            const top5Winners = sortedWinners.slice(0, 5);
+            const top5WinnersValue = top5Winners.reduce((sum, h) => sum + h.positionValue, 0);
+            const top5WinnersWeight = livePortfolioValue > 0 ? (top5WinnersValue / livePortfolioValue) * 100 : 0;
+            const top5WinnersTickersStr = top5Winners.map(h => `${h.symbol} ($${h.positionValue.toFixed(2)}, ${h.weightPercent.toFixed(1)}%)`).join(", ");
+
+            const grossGains = winners.reduce((sum, h) => sum + h.returnDollar, 0);
+            const grossLosses = losers.reduce((sum, h) => sum + h.returnDollar, 0);
+            const winnersTotalVal = winners.reduce((sum, h) => sum + h.positionValue, 0);
+            const losersTotalVal = losers.reduce((sum, h) => sum + h.positionValue, 0);
+            const winnersValPct = livePortfolioValue > 0 ? (winnersTotalVal / livePortfolioValue) * 100 : 0;
+            const losersValPct = livePortfolioValue > 0 ? (losersTotalVal / livePortfolioValue) * 100 : 0;
+
+            const underperformersWeightsList = sortedLosers.map(l =>
+              `  • ${l.symbol}: Value $${l.positionValue.toFixed(2)} (${l.weightPercent.toFixed(1)}% of quoted portfolio value) | Total Position Cost: $${l.positionCost.toFixed(2)} (${l.shares} shs @ $${l.purchasePrice.toFixed(2)}/share) | Return: -$${Math.abs(l.returnDollar).toFixed(2)} (${l.returnPercent.toFixed(2)}%)`
+            ).join("\n");
+            const largestLoserByWeight = sortedLosers[0]
+              ? `${sortedLosers[0].symbol} at $${sortedLosers[0].positionValue.toFixed(2)} (${sortedLosers[0].weightPercent.toFixed(1)}% of quoted portfolio value)`
+              : "None";
+
+            const winnersText = winners.length > 0
+              ? winners.map(w => `  • ${w.symbol} (${w.shares} shs): Mkt Val $${w.positionValue.toFixed(2)} (${w.weightPercent.toFixed(1)}% of quoted port) | Total Position Cost: $${w.positionCost.toFixed(2)} (${w.shares} shs @ $${w.purchasePrice.toFixed(2)}/share) | Return: +$${w.returnDollar.toFixed(2)} (+${w.returnPercent.toFixed(2)}%) [WINNER/GAIN]`).join("\n")
+              : "  • None";
+
+            const losersText = losers.length > 0
+              ? losers.map(l => `  • ${l.symbol} (${l.shares} shs): Mkt Val $${l.positionValue.toFixed(2)} (${l.weightPercent.toFixed(1)}% of quoted port) | Total Position Cost: $${l.positionCost.toFixed(2)} (${l.shares} shs @ $${l.purchasePrice.toFixed(2)}/share) | Return: -$${Math.abs(l.returnDollar).toFixed(2)} (${l.returnPercent.toFixed(2)}%) [UNDERPERFORMER/LOSS]`).join("\n")
+              : "  • None";
+
+            const costBasisExamples = sortedByValue
+              .filter((h) => Math.abs(h.positionCost - h.purchasePrice) > 0.02)
+              .slice(0, 3)
+              .map((h) => `${h.symbol}: Total Cost Basis is $${h.positionCost.toFixed(2)} (NEVER write "$${h.positionCost.toFixed(2)}/share" — per-share cost is $${h.purchasePrice.toFixed(2)}/share)`)
+              .join("; ");
+
+            // Live quotes were fetched for at least the priced subset
+            verifiedDataDates.push(new Date().toISOString().slice(0, 10));
+
+            if (unquotedHoldings.length === 0) {
+              portfolioContextMsg = {
+                role: "system",
+                content: `======================================================================
 OFFICIAL VERIFIED PORTFOLIO METRICS (Source of Truth - Velora Portfolio Engine)
 ======================================================================
-• Total Portfolio Market Value: $${totalPortfolioValue.toFixed(2)}
+• Total Portfolio Market Value: $${livePortfolioValue.toFixed(2)}
 • Total Portfolio Cost Basis: $${totalCostBasis.toFixed(2)}
 • All-Time Unrealized Return: ${isTotalProfit ? '+' : '-'}$${Math.abs(totalReturnDollar).toFixed(2)} (${isTotalProfit ? '+' : ''}${totalReturnPercent.toFixed(2)}%) [${isTotalProfit ? 'OVERALL PROFIT' : 'OVERALL LOSS'}]
 
@@ -386,11 +463,11 @@ UNDERPERFORMERS / UNPROFITABLE POSITIONS (Return < 0%):
 ${losersText}
 
 CRITICAL RULES FOR PROSE NARRATIVE & DERIVED STATISTICS:
-1. The Total Portfolio Market Value is EXACTLY $${totalPortfolioValue.toFixed(2)}. NEVER cite any other total (do NOT hallucinate $13,370 or any other unverified number).
+1. The Total Portfolio Market Value is EXACTLY $${livePortfolioValue.toFixed(2)}. NEVER cite any other total (do NOT hallucinate $13,370 or any other unverified number).
 2. The Total Portfolio Cost Basis is EXACTLY $${totalCostBasis.toFixed(2)}.
 3. CANONICAL PORTFOLIO HOLDINGS TABLE MANDATE (FOR PORTFOLIO HEALTH CHECKS & REVIEWS):
    - When answering portfolio health checks, asset allocations, or general portfolio reviews, Section 3 ("## 3. Quantitative Ratios & Valuation (use Markdown tables)") MUST output the OFFICIAL CANONICAL PORTFOLIO HOLDINGS TABLE above VERBATIM, row-for-row.
-   - Column 2 is ALWAYS Market Value (sums to the headline total $${totalPortfolioValue.toFixed(2)}).
+   - Column 2 is ALWAYS Market Value (sums to the headline total $${livePortfolioValue.toFixed(2)}).
    - Column 3 is ALWAYS Total Cost Basis for the whole position (sums to total cost basis $${totalCostBasis.toFixed(2)}). It is NOT a per-share price! NEVER print cost basis as market value and NEVER attach "/share" to Column 3 figures.
    - NEVER recompute, alter, swap, or shift numbers between rows. Each holding (e.g. META, AMD, BABA, CRSP, IONQ, NRGV, TSLA) MUST strictly use its own exact values from this table.
    - In prose narrative (Section 1, Section 2, Section 4, or Section 5), every holding's market value, total cost basis, unrealized P&L ($ and %), and status (WINNER vs UNDERPERFORMER) MUST match this table exactly:
@@ -399,7 +476,7 @@ CRITICAL RULES FOR PROSE NARRATIVE & DERIVED STATISTICS:
      * NEVER assign one stock's numbers to another (e.g. NEVER give CRSP's numbers to IONQ, or IONQ's numbers to NRGV).
 4. ALWAYS quote the exact pre-computed percentages and dollars from the verified data above. DO NOT calculate concentration percentages, sums, or weights in your head.
 5. CENT-LEVEL P&L ACCURACY: When citing dollar profit or loss for individual holdings (e.g. CRSP, BWXT, TSLA, FSLR), you MUST COPY the exact dollar figures directly from the verified table above. NEVER recalculate individual dollar P&L in your head.
-6. Denominator Discipline: Distinguish strictly between "% of portfolio value" (denominator is Total Portfolio Market Value $${totalPortfolioValue.toFixed(2)}) and "% of unrealized gains" or "% return on cost". NEVER describe a dollar amount representing a share of portfolio value as a share of unrealized gains.
+6. Denominator Discipline: Distinguish strictly between "% of portfolio value" (denominator is Total Portfolio Market Value $${livePortfolioValue.toFixed(2)}) and "% of unrealized gains" or "% return on cost". NEVER describe a dollar amount representing a share of portfolio value as a share of unrealized gains.
 7. Concentration Labels: Do NOT mislabel Top-5 concentration as Top-3 concentration. Top-3 overall holdings concentration is EXACTLY ${top3Weight.toFixed(1)}% (or Top-3 winners ${top3WinnersWeight.toFixed(1)}%); Top-5 concentration is EXACTLY ${top5Weight.toFixed(1)}%.
 8. Underperformer Claims: NEVER say "no single losing position exceeds X%" unless that claim is strictly true against the verified Underperformers list above.
 9. ZERO-TOLERANCE COST BASIS VS PER-SHARE RULE: Column 3 ("Total Cost Basis") is the TOTAL dollar cost of the entire holding, NOT a per-share price. NEVER append "/share" or "per share" to any Total Cost Basis figure!${costBasisExamples ? ` Examples: ${costBasisExamples}.` : ""} When citing cost in prose, write either "total cost of $X.XX" or "total cost of $X.XX ($Y.YY/share)".
@@ -407,7 +484,44 @@ CRITICAL RULES FOR PROSE NARRATIVE & DERIVED STATISTICS:
 - When answering portfolio health checks, asset allocations, or general portfolio reviews, "Previous Session Close" and single-ticker trading day metrics DO NOT APPLY to the overall portfolio.
 - Completely OMIT any previous session close sentence. NEVER write "from the previous session close of N/A on N/A" or emit any "N/A" placeholders.
 ======================================================================`
-          };
+              };
+            } else {
+              const excludedCostLines = unquotedHoldings.map(
+                (h) => `  • ${h.symbol} (${h.shares} shs): Total Cost Basis $${h.positionCost.toFixed(2)} ($${h.purchasePrice.toFixed(2)}/share) — Live price unavailable; excluded from live metrics, returns not computed`
+              ).join("\n");
+
+              portfolioContextMsg = {
+                role: "system",
+                content: `======================================================================
+PARTIAL LIVE PORTFOLIO METRICS (${liveHoldings.length} of ${rawAnalyzed.length} holdings priced)
+======================================================================
+• Quoted Subset Market Value (${liveHoldings.length} priced holdings): $${livePortfolioValue.toFixed(2)}
+• Quoted Subset Cost Basis: $${liveCostBasis.toFixed(2)}
+• Quoted Subset Unrealized Return: ${isTotalProfit ? '+' : '-'}$${Math.abs(totalReturnDollar).toFixed(2)} (${isTotalProfit ? '+' : ''}${totalReturnPercent.toFixed(2)}%)
+• Total Portfolio Cost Basis (all ${rawAnalyzed.length} holdings): $${totalCostBasis.toFixed(2)}
+
+LIVE-QUOTED HOLDINGS ONLY (EXCLUDES UNQUOTED HOLDINGS: ${unquotedPortfolioSymbols.join(", ")}):
+${canonicalHoldingsTable}
+
+HOLDINGS EXCLUDED FROM LIVE METRICS (LIVE PRICES UNAVAILABLE — COST BASIS ONLY, RETURNS NOT COMPUTED):
+${excludedCostLines}
+
+QUOTED WINNERS / PROFITABLE POSITIONS:
+${winnersText}
+
+QUOTED UNDERPERFORMERS / UNPROFITABLE POSITIONS:
+${losersText}
+
+CRITICAL RULES FOR PARTIAL QUOTE AVAILABILITY:
+1. Live quotes failed for: ${unquotedPortfolioSymbols.join(", ")}. You MUST explicitly disclose that live prices were unavailable for ${unquotedPortfolioSymbols.join(", ")}, so those holdings are shown at cost basis only and their returns are not computed.
+2. NEVER label $${livePortfolioValue.toFixed(2)} as the total market value of the entire portfolio — it is ONLY the subtotal for the ${liveHoldings.length} holdings with live quotes.
+3. NEVER fabricate prices, market values, P&L, or Winner/Underperformer labels for ${unquotedPortfolioSymbols.join(", ")}.
+4. Preserve all exact figures from the live-quoted table above and follow the zero-tolerance cost-basis vs per-share distinction.${costBasisExamples ? ` Examples: ${costBasisExamples}.` : ""}
+5. Omit any previous session close sentence or "N/A" placeholders.
+======================================================================`
+              };
+            }
+          }
         }
     } catch (e) {
       console.error("Failed to fetch user portfolio context:", e);
@@ -505,13 +619,28 @@ CRITICAL RULES FOR PROSE NARRATIVE & DERIVED STATISTICS:
               const holdingMatch = userAnalyzedHoldings.find(h => h.symbol.toUpperCase() === sym.toUpperCase());
               let tickerHoldingStatus = "";
               if (holdingMatch) {
-                tickerHoldingStatus = `• Velora Portfolio Standing for ${sym}:
+                if (
+                  holdingMatch.hasLiveQuote &&
+                  holdingMatch.positionValue !== null &&
+                  holdingMatch.returnDollar !== null &&
+                  holdingMatch.returnPercent !== null &&
+                  holdingMatch.isProfit !== null
+                ) {
+                  const weightPct = holdingMatch.weightPercent ?? 0;
+                  tickerHoldingStatus = `• Velora Portfolio Standing for ${sym}:
   - User Holding Status: CURRENTLY HELD IN PORTFOLIO (${holdingMatch.shares} shares)
   - Classification: ${holdingMatch.isProfit ? "WINNER / PROFITABLE POSITION" : "UNDERPERFORMER / LOSS"}
-  - Position Market Value: $${holdingMatch.positionValue.toFixed(2)} (${holdingMatch.weightPercent.toFixed(1)}% of total portfolio value)
+  - Position Market Value: $${holdingMatch.positionValue.toFixed(2)} (${hasAllLivePortfolioQuotes ? `${weightPct.toFixed(1)}% of total portfolio value` : `${weightPct.toFixed(1)}% of quoted holdings value`})
   - Total Position Cost Basis: $${holdingMatch.positionCost.toFixed(2)} ($${holdingMatch.purchasePrice.toFixed(2)} per share purchase price)
   - Unrealized Return: ${holdingMatch.returnDollar >= 0 ? '+' : '-'}$${Math.abs(holdingMatch.returnDollar).toFixed(2)} (${holdingMatch.returnDollar >= 0 ? '+' : ''}${holdingMatch.returnPercent.toFixed(2)}%)
   - MANDATORY RULE FOR SECTION 5 (PORTFOLIO IMPACT): ${sym} IS A CURRENT HOLDING. State clearly that the user holds ${holdingMatch.shares} shares of ${sym} with a Total Cost of $${holdingMatch.positionCost.toFixed(2)} ($${holdingMatch.purchasePrice.toFixed(2)} per share) and an unrealized return of ${holdingMatch.returnDollar >= 0 ? '+' : ''}${holdingMatch.returnPercent.toFixed(2)}% (${holdingMatch.returnDollar >= 0 ? '+' : '-'}$${Math.abs(holdingMatch.returnDollar).toFixed(2)}) [${holdingMatch.isProfit ? 'WINNER/GAIN' : 'UNDERPERFORMER/LOSS'}]. NEVER claim ${sym} is an underperformer if it is a winner, and NEVER assign another stock's return to ${sym}.`;
+                } else {
+                  tickerHoldingStatus = `• Velora Portfolio Standing for ${sym}:
+  - User Holding Status: CURRENTLY HELD IN PORTFOLIO (${holdingMatch.shares} shares)
+  - Total Position Cost Basis: $${holdingMatch.positionCost.toFixed(2)} ($${holdingMatch.purchasePrice.toFixed(2)} per share purchase price)
+  - Portfolio Valuation Status: Live portfolio quote unavailable — cost basis only, returns not computed.
+  - MANDATORY RULE FOR SECTION 5 (PORTFOLIO IMPACT): ${sym} IS A CURRENT HOLDING (${holdingMatch.shares} shares, total cost $${holdingMatch.positionCost.toFixed(2)} at $${holdingMatch.purchasePrice.toFixed(2)}/share). State clearly that portfolio-level market value and unrealized return were not computed because live portfolio pricing for this holding was unavailable (cost basis only). Do NOT infer a 0% return or classify it as a Winner or Underperformer.`;
+                }
               } else {
                 tickerHoldingStatus = `• Velora Portfolio Standing for ${sym}:
   - User Holding Status: NOT HELD IN PORTFOLIO
@@ -555,7 +684,11 @@ CRITICAL GROUNDING FOR SECTION 5 ("Downside Risks & Portfolio Impact"):
 ${detectedTickers.map(sym => {
   const h = userAnalyzedHoldings.find(item => item.symbol.toUpperCase() === sym.toUpperCase());
   if (h) {
-    return `• ${sym}: CURRENT HOLDING | Classification: ${h.isProfit ? "WINNER / PROFITABLE" : "UNDERPERFORMER / LOSS"} | Return: ${h.returnDollar >= 0 ? '+' : ''}${h.returnPercent.toFixed(2)}% (${h.returnDollar >= 0 ? '+' : '-'}$${Math.abs(h.returnDollar).toFixed(2)}) | Value: $${h.positionValue.toFixed(2)} (${h.weightPercent.toFixed(1)}% of portfolio) | Total Cost: $${h.positionCost.toFixed(2)} ($${h.purchasePrice.toFixed(2)} per share purchase price)`;
+    if (h.hasLiveQuote && h.positionValue !== null && h.returnDollar !== null && h.returnPercent !== null && h.isProfit !== null) {
+      const weightPct = h.weightPercent ?? 0;
+      return `• ${sym}: CURRENT HOLDING | Classification: ${h.isProfit ? "WINNER / PROFITABLE" : "UNDERPERFORMER / LOSS"} | Return: ${h.returnDollar >= 0 ? '+' : ''}${h.returnPercent.toFixed(2)}% (${h.returnDollar >= 0 ? '+' : '-'}$${Math.abs(h.returnDollar).toFixed(2)}) | Value: $${h.positionValue.toFixed(2)} (${hasAllLivePortfolioQuotes ? `${weightPct.toFixed(1)}% of portfolio` : `${weightPct.toFixed(1)}% of quoted holdings`}) | Total Cost: $${h.positionCost.toFixed(2)} ($${h.purchasePrice.toFixed(2)} per share purchase price)`;
+    }
+    return `• ${sym}: CURRENT HOLDING | Live portfolio quote unavailable — cost basis only, returns not computed | Shares: ${h.shares} | Total Cost: $${h.positionCost.toFixed(2)} ($${h.purchasePrice.toFixed(2)} per share purchase price)`;
   } else {
     return `• ${sym}: NOT HELD IN PORTFOLIO | The user holds 0 shares of ${sym} in their Velora portfolio.`;
   }
@@ -921,7 +1054,7 @@ IMPORTANT COMPLIANCE NOTICE: Velora provides market intelligence and quantitativ
     if (portfolioContextMsg) {
       messages.push(portfolioContextMsg);
     }
-    if (isPortfolioQuery && userAnalyzedHoldings.length > 0 && canonicalHoldingsTable) {
+    if (isPortfolioQuery && userAnalyzedHoldings.length > 0 && hasAllLivePortfolioQuotes && canonicalHoldingsTable) {
       messages.push({
         role: "system",
         content: `CRITICAL MANDATE FOR THIS PORTFOLIO HEALTH CHECK ANSWER:
@@ -932,6 +1065,29 @@ ${canonicalHoldingsTable}
 3. Column 3 ("Total Cost Basis") is the TOTAL dollar cost of each position, NOT a per-share cost! NEVER write "/share" or "per share" after any Column 3 Total Cost Basis figure. If you cite a per-share cost, it MUST be the actual per-share purchase price from the verified list.
 4. Do NOT invent, recalculate, or shift any numbers in prose. Every holding's dollar value, total cost basis, P&L, return %, and Winner/Underperformer label in your prose narrative MUST match this table exactly.
 5. Omit all single-ticker previous close sentences or trade setup blocks from this portfolio-level answer.`
+      });
+    } else if (isPortfolioQuery && userAnalyzedHoldings.length > 0 && hasAnyLivePortfolioQuotes && canonicalHoldingsTable) {
+      messages.push({
+        role: "system",
+        content: `CRITICAL MANDATE FOR PARTIAL-QUOTE PORTFOLIO HEALTH CHECK:
+1. Live quotes succeeded for only some holdings; live quotes were UNAVAILABLE for: ${unquotedPortfolioSymbols.join(", ")}.
+2. In Section 3 ("## 3. Quantitative Ratios & Valuation (use Markdown tables)"), render ONLY the live-quoted holdings table verbatim:
+${canonicalHoldingsTable}
+
+3. State explicitly that live prices were unavailable for ${unquotedPortfolioSymbols.join(", ")} (cost basis only, returns not computed) and do NOT represent the quoted subtotal ($${userTotalPortfolioValue.toFixed(2)}) as the full portfolio market value. Total Cost Basis across all positions is $${userTotalCostBasis.toFixed(2)}.
+4. NEVER fabricate market values or returns for ${unquotedPortfolioSymbols.join(", ")}, and never attach "/share" to Total Cost Basis figures.
+5. Omit all single-ticker previous close sentences or trade setup blocks.`
+      });
+    } else if (isPortfolioQuery && userAnalyzedHoldings.length > 0 && costBasisOnlyTable) {
+      messages.push({
+        role: "system",
+        content: `CRITICAL MANDATE FOR PORTFOLIO QUERY WHEN LIVE PRICES ARE UNAVAILABLE:
+1. You MUST state explicitly: "Live prices unavailable — cost basis only, returns not computed."
+2. In Section 3 ("## 3. Quantitative Ratios & Valuation (use Markdown tables)"), render ONLY the cost-basis-only table verbatim:
+${costBasisOnlyTable}
+
+3. Total Portfolio Cost Basis is $${userTotalCostBasis.toFixed(2)}. Do NOT compute or invent market values, unrealized P&L, return percentages, portfolio weights, or WINNER/UNDERPERFORMER labels.
+4. Do NOT output a "Velora data as of" line for unretrieved live portfolio pricing, and do NOT emit any "N/A" cells or previous session close sentences.`
       });
     } else if (isPortfolioQuery && userAnalyzedHoldings.length === 0) {
       messages.push({
