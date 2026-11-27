@@ -73,10 +73,64 @@ type CongressPreview = {
   person: string;
 };
 
+type SuperInvestorConvictionPlay = {
+  rank: number;
+  ticker: string | null;
+  cusip: string;
+  company: string;
+  investorCount: number;
+  investors: string[];
+  action: string;
+  quarter?: string | null;
+};
+
+type SuperInvestorNotableTrade = {
+  investor: string;
+  person?: string;
+  cik?: string;
+  ticker: string | null;
+  cusip?: string;
+  company: string;
+  action: string;
+  quarter?: string | null;
+  details?: string;
+  value?: string;
+};
+
+type SuperInvestorsApiResponse = {
+  investors?: Array<{
+    name: string;
+    person: string;
+    cik: string;
+    description: string;
+    latestFilingDate: string | null;
+    reportDate: string | null;
+    quarter: string | null;
+    has13FFiling?: boolean;
+  }>;
+  convictionPlays?: {
+    new?: SuperInvestorConvictionPlay[];
+    added?: SuperInvestorConvictionPlay[];
+    reduced?: SuperInvestorConvictionPlay[];
+    exited?: SuperInvestorConvictionPlay[];
+  };
+  notableTrades?: SuperInvestorNotableTrade[];
+  reportQuarter?: string | null;
+  reportDate?: string | null;
+  priorReportDate?: string | null;
+  filersCompared?: number;
+  source?: string;
+  fetchedAt?: string;
+  servedAt?: string;
+  error?: string;
+};
+
 type SuperInvestorPreview = {
   symbol: string;
   action: string;
   firm: string;
+  quarter?: string | null;
+  isEmpty?: boolean;
 };
 
 function formatNumber(value: number | null | undefined, options?: Intl.NumberFormatOptions) {
@@ -114,7 +168,28 @@ type DashboardScreenProps = {
   onViewStock?: (symbol: string) => void;
 };
 
-const fetcher = (url: string) => fetch(url).then((res) => res.json());
+type FetchError = Error & { status?: number; info?: unknown };
+
+const fetcher = async (url: string): Promise<any> => {
+  const res = await fetch(url);
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (!res.ok) {
+    const message =
+      body && typeof body === "object" && "error" in body && typeof (body as { error?: unknown }).error === "string"
+        ? (body as { error: string }).error
+        : `Request failed (${res.status})`;
+    const err: FetchError = new Error(message);
+    err.status = res.status;
+    err.info = body;
+    throw err;
+  }
+  return body;
+};
 
 export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProps) {
   // Use SWR for standard API calls to enable client-side caching
@@ -122,7 +197,7 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
   const { data: vixRaw } = useSWR("/api/vix", fetcher, { revalidateOnFocus: false });
   const { data: news = [] } = useSWR<NewsItem[]>("/api/news", fetcher, { revalidateOnFocus: false });
   const { data: indicators } = useSWR<IndicatorsResponse>("/api/dashboard/indicators", fetcher, { revalidateOnFocus: false });
-  const { data: events } = useSWR<EventsResponse>("/api/dashboard/events", fetcher, { revalidateOnFocus: false });
+  const { data: events, error: eventsError } = useSWR<EventsResponse>("/api/dashboard/events", fetcher, { revalidateOnFocus: false });
   const { data: snapshot } = useSWR<{ title: string; summary: string; updatedAt?: string }>("/api/dashboard/snapshot", fetcher, { revalidateOnFocus: false });
 
   // Pre-process SWR data where necessary
@@ -330,10 +405,15 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
 
   // We keep signal previews in a useEffect with a simple local cache or just fetch directly 
   // since SWR for 4 separate signal fetches might be overkill to type out, but let's just use SWR for them too.
-  const { data: redditDataRaw } = useSWR("/api/signals/reddit", fetcher, { revalidateOnFocus: false });
-  const { data: insiderDataRaw } = useSWR("/api/signals/insider", fetcher, { revalidateOnFocus: false });
-  const { data: congressDataRaw } = useSWR("/api/signals/congress", fetcher, { revalidateOnFocus: false });
-  const { data: superInvestorsDataRaw } = useSWR("/api/signals/super-investors", fetcher, { revalidateOnFocus: false });
+  const { data: redditDataRaw, error: redditError } = useSWR("/api/signals/reddit", fetcher, { revalidateOnFocus: false });
+  const { data: insiderDataRaw, error: insiderError } = useSWR("/api/signals/insider", fetcher, { revalidateOnFocus: false });
+  const { data: congressDataRaw, error: congressError } = useSWR("/api/signals/congress", fetcher, { revalidateOnFocus: false });
+  const {
+    data: superInvestorsDataRaw,
+    error: superInvestorsError,
+    isLoading: superInvestorsLoading,
+    mutate: mutateSuperInvestors,
+  } = useSWR<SuperInvestorsApiResponse>("/api/signals/super-investors", fetcher, { revalidateOnFocus: false });
 
   useEffect(() => {
     // Process Reddit
@@ -387,25 +467,60 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
   }, [congressDataRaw]);
 
   useEffect(() => {
-    // Process Super Investors
-    const plays = superInvestorsDataRaw?.convictionPlays;
-    const topPlay = Array.isArray(plays)
-      ? plays[0]
-      : plays?.added?.[0] || plays?.new?.[0] || superInvestorsDataRaw?.notableTrades?.[0];
-    if (topPlay) {
-      setSuperInvestorPreview({
-        symbol: topPlay.ticker || topPlay.symbol || "—",
-        action: topPlay.investorCount ? `${topPlay.investorCount} funds buying` : topPlay.action || "Added",
-        firm: Array.isArray(topPlay.investors) ? topPlay.investors.slice(0, 2).join(", ") : topPlay.investor || topPlay.firm || "Institutional",
-      });
-    } else if (superInvestorsDataRaw) {
-      setSuperInvestorPreview({
-        symbol: "—",
-        action: "—",
-        firm: "13F Filings Current",
-      });
+    // Process Super Investors from real SEC 13F-HR schema
+    if (superInvestorsError || superInvestorsDataRaw?.error) {
+      setSuperInvestorPreview(null);
+      return;
     }
-  }, [superInvestorsDataRaw]);
+
+    if (!superInvestorsDataRaw) {
+      return;
+    }
+
+    const plays = superInvestorsDataRaw.convictionPlays;
+    const topPlay =
+      plays?.added?.[0] ||
+      plays?.new?.[0] ||
+      plays?.reduced?.[0] ||
+      plays?.exited?.[0];
+
+    if (topPlay) {
+      const actionLabel = topPlay.investorCount
+        ? `${topPlay.investorCount} ${topPlay.investorCount === 1 ? "fund" : "funds"} · ${topPlay.action}`
+        : topPlay.action;
+      setSuperInvestorPreview({
+        symbol: topPlay.ticker || topPlay.company || "—",
+        action: actionLabel,
+        firm:
+          Array.isArray(topPlay.investors) && topPlay.investors.length > 0
+            ? topPlay.investors.slice(0, 2).join(", ")
+            : "SEC Form 13F-HR",
+        quarter: topPlay.quarter || superInvestorsDataRaw.reportQuarter || null,
+      });
+      return;
+    }
+
+    const topNotable = superInvestorsDataRaw.notableTrades?.[0];
+    if (topNotable) {
+      setSuperInvestorPreview({
+        symbol: topNotable.ticker || topNotable.company || "—",
+        action: topNotable.action,
+        firm: topNotable.investor || topNotable.person || "SEC Form 13F-HR",
+        quarter: topNotable.quarter || superInvestorsDataRaw.reportQuarter || null,
+      });
+      return;
+    }
+
+    setSuperInvestorPreview({
+      symbol: "—",
+      action: "No 13F diffs",
+      firm: superInvestorsDataRaw.reportQuarter
+        ? `No position changes (${superInvestorsDataRaw.reportQuarter})`
+        : "No position changes in latest 13F filings",
+      quarter: superInvestorsDataRaw.reportQuarter || null,
+      isEmpty: true,
+    });
+  }, [superInvestorsDataRaw, superInvestorsError]);
 
   useEffect(() => {
     // Scroll to top when dashboard mounts
@@ -439,13 +554,23 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
     person: loadTimedOut ? "Unavailable" : "Loading...",
   };
 
-  const superInvestorData = superInvestorPreview || {
-    symbol: "—",
-    action: "—",
-    firm: loadTimedOut ? "Unavailable" : "Loading...",
-  };
+  const superInvestorUnavailable = Boolean(superInvestorsError || superInvestorsDataRaw?.error);
+  const superInvestorErrorMessage =
+    superInvestorsDataRaw?.error ||
+    (superInvestorsError instanceof Error ? superInvestorsError.message : null) ||
+    "SEC 13F filings temporarily unavailable";
 
-  const hasSignals = Boolean(redditPreview || insiderPreview || congressPreview || superInvestorPreview);
+  const hasSignals = Boolean(
+    redditPreview ||
+      insiderPreview ||
+      congressPreview ||
+      superInvestorPreview ||
+      redditError ||
+      insiderError ||
+      congressError ||
+      superInvestorUnavailable ||
+      loadTimedOut
+  );
 
   return (
     <section className="space-y-4 pb-6 pt-1">
@@ -686,21 +811,74 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
               <p className="text-xs text-white/40">{insiderData.person}</p>
             </motion.button>
             {/* Super Investors */}
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
-              onClick={() => onNavigate?.("super-investors")}
-              className="rounded-xl bg-white/5 p-4 relative text-left transition-colors hover:bg-white/[0.08] cursor-pointer group"
-            >
-              <div className="absolute top-3 right-3 text-white/20 group-hover:text-white/40 transition-colors">↗</div>
-              <p className="font-semibold text-white">Super Investors</p>
-              <p className="text-xs text-white/40 mb-2">Added to</p>
-              <p className="font-bold text-white mb-1">{superInvestorData.symbol}</p>
-              <p className="text-[13px] font-semibold text-emerald-400 mb-2">
-                {superInvestorData.action}
-              </p>
-              <p className="text-xs text-white/40 truncate">{superInvestorData.firm}</p>
-            </motion.button>
+            {superInvestorUnavailable ? (
+              <div
+                data-testid="super-investors-preview-error"
+                className="rounded-xl bg-white/5 border border-rose-500/20 p-4 relative text-left flex flex-col justify-between"
+              >
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.("super-investors")}
+                  aria-label="Open Super Investors"
+                  className="absolute top-3 right-3 text-white/30 hover:text-white/60 transition-colors cursor-pointer"
+                >
+                  ↗
+                </button>
+                <div>
+                  <p className="font-semibold text-white">Super Investors</p>
+                  <p className="text-xs text-rose-300/80 mb-2">13F unavailable</p>
+                  <p className="text-xs text-white/55 line-clamp-2">{superInvestorErrorMessage}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => mutateSuperInvestors()}
+                  className="mt-3 inline-flex items-center justify-center rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/[0.12] transition cursor-pointer self-start"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : (
+              <motion.button
+                whileHover={{ scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                onClick={() => onNavigate?.("super-investors")}
+                className="rounded-xl bg-white/5 p-4 relative text-left transition-colors hover:bg-white/[0.08] cursor-pointer group"
+              >
+                <div className="absolute top-3 right-3 text-white/20 group-hover:text-white/40 transition-colors">↗</div>
+                <p className="font-semibold text-white">Super Investors</p>
+                <p className="text-xs text-white/40 mb-2">
+                  {superInvestorPreview?.quarter ? `13F · ${superInvestorPreview.quarter}` : "SEC 13F-HR"}
+                </p>
+                {superInvestorPreview ? (
+                  <>
+                    <p className="font-bold text-white mb-1 truncate">{superInvestorPreview.symbol}</p>
+                    <p
+                      className={cn(
+                        "text-[13px] font-semibold mb-2",
+                        superInvestorPreview.isEmpty
+                          ? "text-white/50"
+                          : /exit|reduc/i.test(superInvestorPreview.action)
+                            ? "text-amber-400"
+                            : "text-emerald-400"
+                      )}
+                    >
+                      {superInvestorPreview.action}
+                    </p>
+                    <p className="text-xs text-white/40 truncate">{superInvestorPreview.firm}</p>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-bold text-white/40 mb-1">—</p>
+                    <p className="text-[13px] font-semibold text-white/40 mb-2">
+                      {superInvestorsLoading && !loadTimedOut ? "Loading..." : "Unavailable"}
+                    </p>
+                    <p className="text-xs text-white/40 truncate">
+                      {superInvestorsLoading && !loadTimedOut ? "Fetching 13F filings..." : "SEC 13F data unavailable"}
+                    </p>
+                  </>
+                )}
+              </motion.button>
+            )}
           </div>
         )}
       </div>
@@ -708,7 +886,11 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
       {/* Upcoming Events */}
       <div className="glassy rounded-2xl p-5">
         <SectionTitle>Upcoming Events</SectionTitle>
-        {!events ? (
+        {eventsError ? (
+          <div className="mt-4 text-sm text-red-400">
+            {eventsError instanceof Error ? eventsError.message : "Failed to load events."}
+          </div>
+        ) : !events ? (
           <div className="mt-4 text-sm text-white/50">Loading events...</div>
         ) : events.error ? (
           <div className="mt-4 text-sm text-red-400">{events.error}</div>
