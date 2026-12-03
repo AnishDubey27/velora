@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { useFormStatus } from "react-dom";
 import { useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { Mail, Lock, Github, ArrowRight, Sparkles, AlertCircle, ArrowLeft } from "lucide-react";
+import { Mail, Lock, Github, ArrowRight, AlertCircle, ArrowLeft, UserCheck } from "lucide-react";
 import { VeloMascot } from "@/components/ui/bull-mascot";
+import { createClient } from "@/utils/supabase/client";
 import { login, signup, forgotPassword } from "./actions";
 
 function SubmitButton({ mode }: { mode: "signin" | "signup" | "forgot" }) {
@@ -33,23 +34,55 @@ function SubmitButton({ mode }: { mode: "signin" | "signup" | "forgot" }) {
   );
 }
 
-export function LoginForm({ initialMessage }: { initialMessage?: string }) {
+export function LoginForm({
+  initialMessage,
+  guestModeEnabled = false,
+}: {
+  initialMessage?: string;
+  guestModeEnabled?: boolean;
+}) {
   const searchParams = useSearchParams();
   const nextParam = searchParams.get("next") || "";
+  const initialModeParam = searchParams.get("mode") === "signup" ? "signup" : "signin";
 
-  const [mode, setMode] = useState<"signin" | "signup" | "forgot">("signin");
+  const [mode, setMode] = useState<"signin" | "signup" | "forgot">(initialModeParam);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [emailFocused, setEmailFocused] = useState(false);
   const [passwordFocused, setPasswordFocused] = useState(false);
   const [inlineMessage, setInlineMessage] = useState<string | null>(null);
+  const [guestPending, setGuestPending] = useState(false);
 
+  const supabase = useMemo(() => createClient(), []);
   const message = inlineMessage ?? initialMessage ?? null;
 
   const formAction = mode === "signin" ? login : mode === "signup" ? signup : forgotPassword;
 
   const handleSocialLogin = () => {
     setInlineMessage("Social login coming soon!");
+  };
+
+  const handleGuestLogin = async () => {
+    if (guestPending || !guestModeEnabled) return;
+    setGuestPending(true);
+    setInlineMessage(null);
+
+    try {
+      const { data, error } = await supabase.auth.signInAnonymously();
+      if (error || !data?.session) {
+        console.error("[auth] Anonymous guest sign-in failed:", error?.message || "No session returned");
+        setInlineMessage("Guest access is not available right now");
+        setGuestPending(false);
+        return;
+      }
+
+      const destination = nextParam ? `/?tab=${encodeURIComponent(nextParam)}` : "/";
+      window.location.assign(destination);
+    } catch (err) {
+      console.error("[auth] Unexpected error during guest sign-in:", err);
+      setInlineMessage("Guest access is not available right now");
+      setGuestPending(false);
+    }
   };
 
   return (
@@ -206,6 +239,19 @@ export function LoginForm({ initialMessage }: { initialMessage?: string }) {
                   Google
                 </button>
               </div>
+
+              {guestModeEnabled && (
+                <button
+                  type="button"
+                  onClick={() => void handleGuestLogin()}
+                  disabled={guestPending}
+                  data-testid="continue-as-guest-btn"
+                  className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-transparent py-2.5 text-[13px] font-medium text-vel-muted transition-colors hover:border-white/20 hover:bg-white/[0.03] hover:text-white disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <UserCheck className="h-4 w-4" />
+                  {guestPending ? "Entering guest preview..." : "Continue as Guest"}
+                </button>
+              )}
             </>
           )}
 

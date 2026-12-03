@@ -4,7 +4,10 @@ export const maxDuration = 120;
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { createClient } from "@/utils/supabase/server";
+import { createAdminClient } from "@/utils/supabase/admin";
 import { getEnv } from "@/lib/env";
+import { isGuestModeEnabled, isGuestUser } from "@/lib/guest";
+import { getDemoHoldingRows } from "@/lib/demo-portfolio";
 import {
   getNvidiaFallbackChain,
   NVIDIA_API_URL,
@@ -175,6 +178,30 @@ const MIN_TOKENS = 1;
 const MAX_TOKENS = 4096;
 const USER_RATE_LIMIT = { limit: 20, windowMs: 60_000 };
 const IP_RATE_LIMIT = { limit: 30, windowMs: 60_000 };
+const GUEST_FAST_MODEL = "nvidia/nemotron-3.5-bolt-e4b";
+const GUEST_MAX_TOKENS = 1024;
+const GUEST_WINDOW_MAX_REQUESTS = 10;
+const GUEST_WINDOW_MS = 60_000;
+const GUEST_LIFETIME_MAX_REQUESTS = 30;
+const GUEST_DAILY_IP_MAX_REQUESTS = 100;
+
+async function writeAiUsageLog(
+  adminClient: ReturnType<typeof createAdminClient>,
+  entry: { user_id: string; is_guest: boolean; ip: string; model: string }
+): Promise<boolean> {
+  if (!adminClient) return false;
+  try {
+    const { error } = await adminClient.from("ai_usage_log").insert(entry);
+    if (error) {
+      console.error("[/api/ai] Failed to insert ai_usage_log row:", error);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error("[/api/ai] Unexpected error inserting ai_usage_log row:", err);
+    return false;
+  }
+}
 
 export async function POST(request: Request) {
   try {
@@ -205,8 +232,78 @@ export async function POST(request: Request) {
       );
     }
     const { user: authenticatedUser, supabase: supabaseClient } = authResult;
+    const isGuest = isGuestUser(authenticatedUser);
+    const clientIp = getClientIp(request);
 
-    // 0b. Rate limiting per authenticated user and client IP
+    // 0b. Guest mode kill switch
+    if (isGuest && !isGuestModeEnabled()) {
+      return NextResponse.json(
+        { error: "Access unavailable" },
+        { status: 403 }
+      );
+    }
+
+    // 0c. Lockdown blocklist check (after auth, for both signed-in users and guests)
+    const adminClient = createAdminClient();
+    if (isGuest && !adminClient) {
+      console.error("[/api/ai] Admin Supabase client unavailable while enforcing guest controls.");
+      return NextResponse.json(
+        { error: "Guest access is temporarily unavailable." },
+        { status: 503 }
+      );
+    }
+
+    if (adminClient) {
+      try {
+        const [userBlockRes, ipBlockRes] = await Promise.all([
+          adminClient
+            .from("access_blocklist")
+            .select("id")
+            .eq("subject_type", "user")
+            .eq("subject_value", authenticatedUser.id)
+            .limit(1),
+          clientIp !== "unknown"
+            ? adminClient
+                .from("access_blocklist")
+                .select("id")
+                .eq("subject_type", "ip")
+                .eq("subject_value", clientIp)
+                .limit(1)
+            : Promise.resolve({ data: [], error: null }),
+        ]);
+
+        if (userBlockRes.error || ipBlockRes.error) {
+          console.error(
+            "[/api/ai] Failed to check access_blocklist:",
+            userBlockRes.error || ipBlockRes.error
+          );
+          if (isGuest) {
+            return NextResponse.json(
+              { error: "Guest access is temporarily unavailable." },
+              { status: 503 }
+            );
+          }
+        } else if (
+          (userBlockRes.data && userBlockRes.data.length > 0) ||
+          (ipBlockRes.data && ipBlockRes.data.length > 0)
+        ) {
+          return NextResponse.json(
+            { error: "Access unavailable" },
+            { status: 403 }
+          );
+        }
+      } catch (blockErr) {
+        console.error("[/api/ai] Unexpected error checking access_blocklist:", blockErr);
+        if (isGuest) {
+          return NextResponse.json(
+            { error: "Guest access is temporarily unavailable." },
+            { status: 503 }
+          );
+        }
+      }
+    }
+
+    // 0d. Rate limiting per authenticated user and client IP
     const userLimitResult = checkRateLimit(
       `ai:user:${authenticatedUser.id}`,
       USER_RATE_LIMIT
@@ -221,7 +318,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const clientIp = getClientIp(request);
     if (clientIp !== "unknown") {
       const ipLimitResult = checkRateLimit(`ai:ip:${clientIp}`, IP_RATE_LIMIT);
       if (!ipLimitResult.allowed) {
@@ -231,6 +327,92 @@ export async function POST(request: Request) {
             retryAfterSeconds: ipLimitResult.retryAfterSeconds,
           },
           { status: 429, headers: rateLimitHeaders(ipLimitResult) }
+        );
+      }
+    }
+
+    // 0e. Guest usage-log caps (10/60s per session, 30 lifetime per session, 100/IP/day; fail closed)
+    if (isGuest) {
+      if (!adminClient) {
+        return NextResponse.json(
+          { error: "Guest access is temporarily unavailable." },
+          { status: 503 }
+        );
+      }
+
+      const sixtySecondsAgoIso = new Date(Date.now() - GUEST_WINDOW_MS).toISOString();
+      const startOfUtcDay = new Date();
+      startOfUtcDay.setUTCHours(0, 0, 0, 0);
+      const startOfUtcDayIso = startOfUtcDay.toISOString();
+
+      try {
+        const [windowRes, lifetimeRes, dailyIpRes] = await Promise.all([
+          adminClient
+            .from("ai_usage_log")
+            .select("id", { count: "exact", head: true })
+            .eq("user_id", authenticatedUser.id)
+            .gte("created_at", sixtySecondsAgoIso),
+          adminClient
+            .from("ai_usage_log")
+            .select("id", { count: "exact", head: true })
+            .eq("user_id", authenticatedUser.id),
+          adminClient
+            .from("ai_usage_log")
+            .select("id", { count: "exact", head: true })
+            .eq("ip", clientIp)
+            .gte("created_at", startOfUtcDayIso),
+        ]);
+
+        if (
+          windowRes.error ||
+          lifetimeRes.error ||
+          dailyIpRes.error ||
+          windowRes.count === null ||
+          lifetimeRes.count === null ||
+          dailyIpRes.count === null
+        ) {
+          console.error(
+            "[/api/ai] Failed reading guest ai_usage_log counters:",
+            windowRes.error || lifetimeRes.error || dailyIpRes.error
+          );
+          return NextResponse.json(
+            { error: "Guest access is temporarily unavailable." },
+            { status: 503 }
+          );
+        }
+
+        if (windowRes.count >= GUEST_WINDOW_MAX_REQUESTS) {
+          return NextResponse.json(
+            {
+              error: "Guest rate limit reached (10 requests per minute). Please wait or sign up for full access.",
+              retryAfterSeconds: 60,
+            },
+            { status: 429, headers: { "Retry-After": "60" } }
+          );
+        }
+
+        if (lifetimeRes.count >= GUEST_LIFETIME_MAX_REQUESTS) {
+          return NextResponse.json(
+            {
+              error: "Guest session limit reached (30 AI requests). Sign up for a free account to continue.",
+            },
+            { status: 429 }
+          );
+        }
+
+        if (dailyIpRes.count >= GUEST_DAILY_IP_MAX_REQUESTS) {
+          return NextResponse.json(
+            {
+              error: "Daily guest AI limit reached for this network (100 requests/day). Sign up to continue.",
+            },
+            { status: 429 }
+          );
+        }
+      } catch (capErr) {
+        console.error("[/api/ai] Unexpected error reading guest usage log:", capErr);
+        return NextResponse.json(
+          { error: "Guest access is temporarily unavailable." },
+          { status: 503 }
         );
       }
     }
@@ -264,7 +446,7 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-    const model = resolveNvidiaModel(payload.model);
+    const model = isGuest ? GUEST_FAST_MODEL : resolveNvidiaModel(payload.model);
 
     // Validate skillId against server-side allowlist (client systemPrompt is never accepted)
     let selectedSkill: ReturnType<typeof getSkillById>;
@@ -320,6 +502,9 @@ export async function POST(request: Request) {
         MAX_TOKENS,
         Math.max(MIN_TOKENS, Math.trunc(payload.max_tokens))
       );
+    }
+    if (isGuest) {
+      clampedMaxTokens = Math.min(clampedMaxTokens, GUEST_MAX_TOKENS);
     }
 
     if (!Array.isArray(payload.messages) || payload.messages.length === 0) {
@@ -396,15 +581,31 @@ export async function POST(request: Request) {
     let userTotalCostBasis = 0;
     let portfolioContextMsg: ChatMessage | null = null;
 
-    // 1. Fetch Portfolio Context (strictly for authenticated Supabase user)
-    try {
-      const { data: userHoldings, error: holdingsError } = await supabaseClient
-        .from('holdings')
-        .select('symbol, name, shares, purchase_price')
-        .eq('user_id', authenticatedUser.id);
+    // 1. Fetch Portfolio Context (demo portfolio for guests, Supabase holdings for signed-in users)
+    const guestSampleBanner = isGuest
+      ? "SAMPLE / DEMO PORTFOLIO NOTICE: The current visitor is browsing in Guest Mode with Velora's fixed sample Demo Portfolio (AAPL, MSFT, NVDA, AMZN, GOOGL, META) — this is NOT the visitor's real personal investments. Always state clearly that this is a sample demo portfolio and never present it as the visitor's real investments.\n"
+      : "";
 
-      if (holdingsError) {
-        console.error(`[/api/ai] Failed to fetch holdings for user ${authenticatedUser.id}:`, holdingsError);
+    try {
+      let userHoldings: Array<{
+        symbol?: string;
+        name?: string;
+        shares?: number | string;
+        purchase_price?: number | string;
+      }> | null = null;
+
+      if (isGuest) {
+        userHoldings = getDemoHoldingRows();
+      } else {
+        const { data, error: holdingsError } = await supabaseClient
+          .from('holdings')
+          .select('symbol, name, shares, purchase_price')
+          .eq('user_id', authenticatedUser.id);
+
+        if (holdingsError) {
+          console.error(`[/api/ai] Failed to fetch holdings for user ${authenticatedUser.id}:`, holdingsError);
+        }
+        userHoldings = data;
       }
 
       if (userHoldings && userHoldings.length > 0) {
@@ -515,7 +716,7 @@ export async function POST(request: Request) {
             portfolioContextMsg = {
               role: "system",
               content: `======================================================================
-PORTFOLIO HOLDINGS CONTEXT — LIVE PRICES UNAVAILABLE (COST BASIS ONLY, RETURNS NOT COMPUTED)
+${guestSampleBanner}${isGuest ? "SAMPLE DEMO PORTFOLIO CONTEXT" : "PORTFOLIO HOLDINGS CONTEXT"} — LIVE PRICES UNAVAILABLE (COST BASIS ONLY, RETURNS NOT COMPUTED)
 ======================================================================
 • Status: Live prices unavailable — cost basis only, returns not computed.
 • Holdings Count: ${rawAnalyzed.length} positions
@@ -623,7 +824,7 @@ CRITICAL GROUNDING RULES WHEN LIVE PRICES ARE UNAVAILABLE:
               portfolioContextMsg = {
                 role: "system",
                 content: `======================================================================
-OFFICIAL VERIFIED PORTFOLIO METRICS (Source of Truth - Velora Portfolio Engine)
+${guestSampleBanner}${isGuest ? "SAMPLE DEMO PORTFOLIO METRICS (Guest Mode — Sample Data, Not Visitor's Real Investments)" : "OFFICIAL VERIFIED PORTFOLIO METRICS (Source of Truth - Velora Portfolio Engine)"}
 ======================================================================
 • Total Portfolio Market Value: $${livePortfolioValue.toFixed(2)}
 • Total Portfolio Cost Basis: $${totalCostBasis.toFixed(2)}
@@ -680,7 +881,7 @@ CRITICAL RULES FOR PROSE NARRATIVE & DERIVED STATISTICS:
               portfolioContextMsg = {
                 role: "system",
                 content: `======================================================================
-PARTIAL LIVE PORTFOLIO METRICS (${liveHoldings.length} of ${rawAnalyzed.length} holdings priced)
+${guestSampleBanner}${isGuest ? "PARTIAL LIVE SAMPLE DEMO PORTFOLIO METRICS" : "PARTIAL LIVE PORTFOLIO METRICS"} (${liveHoldings.length} of ${rawAnalyzed.length} holdings priced)
 ======================================================================
 • Quoted Subset Market Value (${liveHoldings.length} priced holdings): $${livePortfolioValue.toFixed(2)}
 • Quoted Subset Cost Basis: $${liveCostBasis.toFixed(2)}
@@ -804,6 +1005,7 @@ CRITICAL RULES FOR PARTIAL QUOTE AVAILABILITY:
 
               // Check user portfolio holding status for this specific ticker
               const holdingMatch = userAnalyzedHoldings.find(h => h.symbol.toUpperCase() === sym.toUpperCase());
+              const portfolioLabel = isGuest ? "Sample Demo Portfolio (Guest Mode — NOT visitor's real investments)" : "Velora Portfolio";
               let tickerHoldingStatus = "";
               if (holdingMatch) {
                 if (
@@ -814,25 +1016,25 @@ CRITICAL RULES FOR PARTIAL QUOTE AVAILABILITY:
                   holdingMatch.isProfit !== null
                 ) {
                   const weightPct = holdingMatch.weightPercent ?? 0;
-                  tickerHoldingStatus = `• Velora Portfolio Standing for ${sym}:
-  - User Holding Status: CURRENTLY HELD IN PORTFOLIO (${holdingMatch.shares} shares)
+                  tickerHoldingStatus = `• ${portfolioLabel} Standing for ${sym}:
+  - Holding Status: ${isGuest ? `HELD IN SAMPLE DEMO PORTFOLIO (${holdingMatch.shares} shares — sample portfolio only, NOT the visitor's real investments)` : `CURRENTLY HELD IN PORTFOLIO (${holdingMatch.shares} shares)`}
   - Classification: ${holdingMatch.isProfit ? "WINNER / PROFITABLE POSITION" : "UNDERPERFORMER / LOSS"}
-  - Position Market Value: $${holdingMatch.positionValue.toFixed(2)} (${hasAllLivePortfolioQuotes ? `${weightPct.toFixed(1)}% of total portfolio value` : `${weightPct.toFixed(1)}% of quoted holdings value`})
+  - Position Market Value: $${holdingMatch.positionValue.toFixed(2)} (${hasAllLivePortfolioQuotes ? `${weightPct.toFixed(1)}% of total ${isGuest ? "demo " : ""}portfolio value` : `${weightPct.toFixed(1)}% of quoted holdings value`})
   - Total Position Cost Basis: $${holdingMatch.positionCost.toFixed(2)} ($${holdingMatch.purchasePrice.toFixed(2)} per share purchase price)
   - Unrealized Return: ${holdingMatch.returnDollar >= 0 ? '+' : '-'}$${Math.abs(holdingMatch.returnDollar).toFixed(2)} (${holdingMatch.returnDollar >= 0 ? '+' : ''}${holdingMatch.returnPercent.toFixed(2)}%)
-  - MANDATORY RULE FOR SECTION 5 (PORTFOLIO IMPACT): ${sym} IS A CURRENT HOLDING. State clearly that the user holds ${holdingMatch.shares} shares of ${sym} with a Total Cost of $${holdingMatch.positionCost.toFixed(2)} ($${holdingMatch.purchasePrice.toFixed(2)} per share) and an unrealized return of ${holdingMatch.returnDollar >= 0 ? '+' : ''}${holdingMatch.returnPercent.toFixed(2)}% (${holdingMatch.returnDollar >= 0 ? '+' : '-'}$${Math.abs(holdingMatch.returnDollar).toFixed(2)}) [${holdingMatch.isProfit ? 'WINNER/GAIN' : 'UNDERPERFORMER/LOSS'}]. NEVER claim ${sym} is an underperformer if it is a winner, and NEVER assign another stock's return to ${sym}.`;
+  - MANDATORY RULE FOR SECTION 5 (PORTFOLIO IMPACT): ${sym} ${isGuest ? `IS IN VELORA'S SAMPLE DEMO PORTFOLIO (make explicit this is sample demo data, NOT the visitor's real investments). State clearly that the sample demo portfolio holds ${holdingMatch.shares} shares of ${sym}` : `IS A CURRENT HOLDING. State clearly that the user holds ${holdingMatch.shares} shares of ${sym}`} with a Total Cost of $${holdingMatch.positionCost.toFixed(2)} ($${holdingMatch.purchasePrice.toFixed(2)} per share) and an unrealized return of ${holdingMatch.returnDollar >= 0 ? '+' : ''}${holdingMatch.returnPercent.toFixed(2)}% (${holdingMatch.returnDollar >= 0 ? '+' : '-'}$${Math.abs(holdingMatch.returnDollar).toFixed(2)}) [${holdingMatch.isProfit ? 'WINNER/GAIN' : 'UNDERPERFORMER/LOSS'}]. NEVER claim ${sym} is an underperformer if it is a winner, and NEVER assign another stock's return to ${sym}.`;
                 } else {
-                  tickerHoldingStatus = `• Velora Portfolio Standing for ${sym}:
-  - User Holding Status: CURRENTLY HELD IN PORTFOLIO (${holdingMatch.shares} shares)
+                  tickerHoldingStatus = `• ${portfolioLabel} Standing for ${sym}:
+  - Holding Status: ${isGuest ? `HELD IN SAMPLE DEMO PORTFOLIO (${holdingMatch.shares} shares — sample portfolio only, NOT the visitor's real investments)` : `CURRENTLY HELD IN PORTFOLIO (${holdingMatch.shares} shares)`}
   - Total Position Cost Basis: $${holdingMatch.positionCost.toFixed(2)} ($${holdingMatch.purchasePrice.toFixed(2)} per share purchase price)
   - Portfolio Valuation Status: Live portfolio quote unavailable — cost basis only, returns not computed.
-  - MANDATORY RULE FOR SECTION 5 (PORTFOLIO IMPACT): ${sym} IS A CURRENT HOLDING (${holdingMatch.shares} shares, total cost $${holdingMatch.positionCost.toFixed(2)} at $${holdingMatch.purchasePrice.toFixed(2)}/share). State clearly that portfolio-level market value and unrealized return were not computed because live portfolio pricing for this holding was unavailable (cost basis only). Do NOT infer a 0% return or classify it as a Winner or Underperformer.`;
+  - MANDATORY RULE FOR SECTION 5 (PORTFOLIO IMPACT): ${sym} ${isGuest ? "IS IN VELORA'S SAMPLE DEMO PORTFOLIO" : "IS A CURRENT HOLDING"} (${holdingMatch.shares} shares, total cost $${holdingMatch.positionCost.toFixed(2)} at $${holdingMatch.purchasePrice.toFixed(2)}/share). State clearly that portfolio-level market value and unrealized return were not computed because live portfolio pricing for this holding was unavailable (cost basis only)${isGuest ? ", and clarify that this is Velora's sample demo portfolio rather than real investments" : ""}. Do NOT infer a 0% return or classify it as a Winner or Underperformer.`;
                 }
               } else {
-                tickerHoldingStatus = `• Velora Portfolio Standing for ${sym}:
-  - User Holding Status: NOT HELD IN PORTFOLIO
-  - Explanation: The user does NOT own any shares of ${sym} in their Velora portfolio (0 shares held, $0.00 value).
-  - MANDATORY RULE FOR SECTION 5 (PORTFOLIO IMPACT): ${sym} IS NOT HELD. You MUST explicitly state that ${sym} is not currently held in the user's portfolio. DO NOT assign any holding value, return percentage, or underperformer/winner classification to ${sym}.`;
+                tickerHoldingStatus = `• ${portfolioLabel} Standing for ${sym}:
+  - Holding Status: ${isGuest ? "NOT HELD IN SAMPLE DEMO PORTFOLIO" : "NOT HELD IN PORTFOLIO"}
+  - Explanation: ${isGuest ? `Velora's sample demo portfolio does NOT hold any shares of ${sym} (0 shares held, $0.00 value).` : `The user does NOT own any shares of ${sym} in their Velora portfolio (0 shares held, $0.00 value).`}
+  - MANDATORY RULE FOR SECTION 5 (PORTFOLIO IMPACT): ${sym} IS NOT HELD${isGuest ? " IN THE SAMPLE DEMO PORTFOLIO" : ""}. You MUST explicitly state that ${sym} is not currently held${isGuest ? " in the sample demo portfolio" : " in the user's portfolio"}. DO NOT assign any holding value, return percentage, or underperformer/winner classification to ${sym}.`;
               }
 
               verifiedTickerContexts.push(`======================================================================
@@ -866,24 +1068,24 @@ CRITICAL GROUNDING RULES FOR ${sym}:
 
         if (detectedTickers.length > 1) {
           const multiTickerGrounding = `======================================================================
-MULTI-TICKER PORTFOLIO HOLDING GROUNDING (Source of Truth - Velora Portfolio Engine)
+${isGuest ? "SAMPLE DEMO PORTFOLIO MULTI-TICKER GROUNDING (Guest Mode — NOT visitor's real investments)" : "MULTI-TICKER PORTFOLIO HOLDING GROUNDING (Source of Truth - Velora Portfolio Engine)"}
 CRITICAL GROUNDING FOR SECTION 5 ("Downside Risks & Portfolio Impact"):
 ${detectedTickers.map(sym => {
   const h = userAnalyzedHoldings.find(item => item.symbol.toUpperCase() === sym.toUpperCase());
   if (h) {
     if (h.hasLiveQuote && h.positionValue !== null && h.returnDollar !== null && h.returnPercent !== null && h.isProfit !== null) {
       const weightPct = h.weightPercent ?? 0;
-      return `• ${sym}: CURRENT HOLDING | Classification: ${h.isProfit ? "WINNER / PROFITABLE" : "UNDERPERFORMER / LOSS"} | Return: ${h.returnDollar >= 0 ? '+' : ''}${h.returnPercent.toFixed(2)}% (${h.returnDollar >= 0 ? '+' : '-'}$${Math.abs(h.returnDollar).toFixed(2)}) | Value: $${h.positionValue.toFixed(2)} (${hasAllLivePortfolioQuotes ? `${weightPct.toFixed(1)}% of portfolio` : `${weightPct.toFixed(1)}% of quoted holdings`}) | Total Cost: $${h.positionCost.toFixed(2)} ($${h.purchasePrice.toFixed(2)} per share purchase price)`;
+      return `• ${sym}: ${isGuest ? "SAMPLE DEMO HOLDING" : "CURRENT HOLDING"} | Classification: ${h.isProfit ? "WINNER / PROFITABLE" : "UNDERPERFORMER / LOSS"} | Return: ${h.returnDollar >= 0 ? '+' : ''}${h.returnPercent.toFixed(2)}% (${h.returnDollar >= 0 ? '+' : '-'}$${Math.abs(h.returnDollar).toFixed(2)}) | Value: $${h.positionValue.toFixed(2)} (${hasAllLivePortfolioQuotes ? `${weightPct.toFixed(1)}% of ${isGuest ? "demo " : ""}portfolio` : `${weightPct.toFixed(1)}% of quoted holdings`}) | Total Cost: $${h.positionCost.toFixed(2)} ($${h.purchasePrice.toFixed(2)} per share purchase price)`;
     }
-    return `• ${sym}: CURRENT HOLDING | Live portfolio quote unavailable — cost basis only, returns not computed | Shares: ${h.shares} | Total Cost: $${h.positionCost.toFixed(2)} ($${h.purchasePrice.toFixed(2)} per share purchase price)`;
+    return `• ${sym}: ${isGuest ? "SAMPLE DEMO HOLDING" : "CURRENT HOLDING"} | Live portfolio quote unavailable — cost basis only, returns not computed | Shares: ${h.shares} | Total Cost: $${h.positionCost.toFixed(2)} ($${h.purchasePrice.toFixed(2)} per share purchase price)`;
   } else {
-    return `• ${sym}: NOT HELD IN PORTFOLIO | The user holds 0 shares of ${sym} in their Velora portfolio.`;
+    return `• ${sym}: ${isGuest ? "NOT HELD IN SAMPLE DEMO PORTFOLIO" : "NOT HELD IN PORTFOLIO"} | ${isGuest ? `Velora's sample demo portfolio holds 0 shares of ${sym}.` : `The user holds 0 shares of ${sym} in their Velora portfolio.`}`;
   }
 }).join("\n")}
 
 STRICT INSTRUCTIONS FOR COMBINED / MULTI-TICKER ANALYSIS:
-1. In Section 5 ("Downside Risks & Portfolio Impact"), address each stock's portfolio standing SEPARATELY using the verified facts above.
-2. If a stock is NOT HELD (e.g. ${detectedTickers.filter(s => !userAnalyzedHoldings.some(h => h.symbol.toUpperCase() === s.toUpperCase())).join(", ") || "none"}), you MUST state explicitly that it is not in the portfolio.
+1. In Section 5 ("Downside Risks & Portfolio Impact"), address each stock's portfolio standing SEPARATELY using the verified facts above.${isGuest ? " Explicitly state that any holdings shown belong to Velora's sample demo portfolio (Guest Mode), not the visitor's real investments." : ""}
+2. If a stock is NOT HELD (e.g. ${detectedTickers.filter(s => !userAnalyzedHoldings.some(h => h.symbol.toUpperCase() === s.toUpperCase())).join(", ") || "none"}), you MUST state explicitly that it is not in the ${isGuest ? "sample demo " : ""}portfolio.
 3. If a stock IS HELD (e.g. ${detectedTickers.filter(s => userAnalyzedHoldings.some(h => h.symbol.toUpperCase() === s.toUpperCase())).join(", ") || "none"}), copy its exact return and classification as an INDIVISIBLE unit.
 4. ABSOLUTE PROHIBITION: NEVER combine, cross-assign, or swap returns between tickers (e.g. NEVER assign another stock's return to TSLA or NVDA).
 ======================================================================`;
@@ -1250,37 +1452,37 @@ IMPORTANT COMPLIANCE NOTICE: Velora provides market intelligence and quantitativ
     if (isPortfolioQuery && userAnalyzedHoldings.length > 0 && hasAllLivePortfolioQuotes && canonicalHoldingsTable) {
       messages.push({
         role: "system",
-        content: `CRITICAL MANDATE FOR THIS PORTFOLIO HEALTH CHECK ANSWER:
+        content: `${guestSampleBanner}CRITICAL MANDATE FOR THIS PORTFOLIO HEALTH CHECK ANSWER:
 1. In Section 3 ("## 3. Quantitative Ratios & Valuation (use Markdown tables)"), you MUST render the following exact Markdown table verbatim, row-for-row:
 ${canonicalHoldingsTable}
 
 2. Headline Market Value is $${userTotalPortfolioValue.toFixed(2)} (the sum of Column 2). Total Cost Basis is $${userTotalCostBasis.toFixed(2)} (the sum of Column 3).
 3. Column 3 ("Total Cost Basis") is the TOTAL dollar cost of each position, NOT a per-share cost! NEVER write "/share" or "per share" after any Column 3 Total Cost Basis figure. If you cite a per-share cost, it MUST be the actual per-share purchase price from the verified list.
 4. Do NOT invent, recalculate, or shift any numbers in prose. Every holding's dollar value, total cost basis, P&L, return %, and Winner/Underperformer label in your prose narrative MUST match this table exactly.
-5. Omit all single-ticker previous close sentences or trade setup blocks from this portfolio-level answer.`
+5. Omit all single-ticker previous close sentences or trade setup blocks from this portfolio-level answer.${isGuest ? "\n6. DEMO PORTFOLIO DISCLOSURE: Explicitly tell the visitor that this analysis is for Velora's sample Demo Portfolio (Guest Mode) and NOT their real personal investments." : ""}`
       });
     } else if (isPortfolioQuery && userAnalyzedHoldings.length > 0 && hasAnyLivePortfolioQuotes && canonicalHoldingsTable) {
       messages.push({
         role: "system",
-        content: `CRITICAL MANDATE FOR PARTIAL-QUOTE PORTFOLIO HEALTH CHECK:
+        content: `${guestSampleBanner}CRITICAL MANDATE FOR PARTIAL-QUOTE PORTFOLIO HEALTH CHECK:
 1. Live quotes succeeded for only some holdings; live quotes were UNAVAILABLE for: ${unquotedPortfolioSymbols.join(", ")}.
 2. In Section 3 ("## 3. Quantitative Ratios & Valuation (use Markdown tables)"), render ONLY the live-quoted holdings table verbatim:
 ${canonicalHoldingsTable}
 
 3. State explicitly that live prices were unavailable for ${unquotedPortfolioSymbols.join(", ")} (cost basis only, returns not computed) and do NOT represent the quoted subtotal ($${userTotalPortfolioValue.toFixed(2)}) as the full portfolio market value. Total Cost Basis across all positions is $${userTotalCostBasis.toFixed(2)}.
 4. NEVER fabricate market values or returns for ${unquotedPortfolioSymbols.join(", ")}, and never attach "/share" to Total Cost Basis figures.
-5. Omit all single-ticker previous close sentences or trade setup blocks.`
+5. Omit all single-ticker previous close sentences or trade setup blocks.${isGuest ? "\n6. DEMO PORTFOLIO DISCLOSURE: Explicitly tell the visitor that this analysis is for Velora's sample Demo Portfolio (Guest Mode) and NOT their real personal investments." : ""}`
       });
     } else if (isPortfolioQuery && userAnalyzedHoldings.length > 0 && costBasisOnlyTable) {
       messages.push({
         role: "system",
-        content: `CRITICAL MANDATE FOR PORTFOLIO QUERY WHEN LIVE PRICES ARE UNAVAILABLE:
+        content: `${guestSampleBanner}CRITICAL MANDATE FOR PORTFOLIO QUERY WHEN LIVE PRICES ARE UNAVAILABLE:
 1. You MUST state explicitly: "Live prices unavailable — cost basis only, returns not computed."
 2. In Section 3 ("## 3. Quantitative Ratios & Valuation (use Markdown tables)"), render ONLY the cost-basis-only table verbatim:
 ${costBasisOnlyTable}
 
 3. Total Portfolio Cost Basis is $${userTotalCostBasis.toFixed(2)}. Do NOT compute or invent market values, unrealized P&L, return percentages, portfolio weights, or WINNER/UNDERPERFORMER labels.
-4. Do NOT output a "Velora data as of" line for unretrieved live portfolio pricing, and do NOT emit any "N/A" cells or previous session close sentences.`
+4. Do NOT output a "Velora data as of" line for unretrieved live portfolio pricing, and do NOT emit any "N/A" cells or previous session close sentences.${isGuest ? "\n5. DEMO PORTFOLIO DISCLOSURE: Explicitly tell the visitor that this analysis is for Velora's sample Demo Portfolio (Guest Mode) and NOT their real personal investments." : ""}`
       });
     } else if (isPortfolioQuery && userAnalyzedHoldings.length === 0) {
       messages.push({
@@ -1305,8 +1507,19 @@ The user is signed in and requesting a portfolio health check or portfolio revie
     messages.push(...rawMessages);
 
     // ── Model Selection & Fallback Hierarchy ─────────────────────────
-    const modelsToTry = getNvidiaFallbackChain(model);
+    const modelsToTry = isGuest ? [GUEST_FAST_MODEL] : getNvidiaFallbackChain(model);
     const isDeepMode = modelsToTry[0] === "minimaxai/minimax-m3.1-flash";
+
+    // Start guest usage log insert concurrently with NVIDIA request so it adds 0ms latency
+    // and can fail closed before any streamed byte is sent if logging fails.
+    const guestLogPromise = isGuest
+      ? writeAiUsageLog(adminClient, {
+          user_id: authenticatedUser.id,
+          is_guest: true,
+          ip: clientIp,
+          model: GUEST_FAST_MODEL,
+        })
+      : null;
 
     let selectedModel = "";
     let selectedReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -1438,6 +1651,33 @@ The user is signed in and requesting a portfolio health check or portfolio revie
         console.warn(`Attempt with ${attemptModel} failed: ${err.message || err}`);
         lastError = err.message || "Model timeout";
       }
+    }
+
+    if (isGuest && guestLogPromise) {
+      const guestLogged = await guestLogPromise;
+      if (!guestLogged) {
+        if (selectedReader) {
+          try {
+            await selectedReader.cancel();
+          } catch (cancelErr) {
+            console.error("[/api/ai] Failed to cancel reader after guest usage log failure:", cancelErr);
+          }
+        }
+        return NextResponse.json(
+          { error: "Guest access is temporarily unavailable." },
+          { status: 503 }
+        );
+      }
+    }
+
+    if (!isGuest) {
+      // Signed-in users: log non-blocking without adding streaming latency or breaking on failure
+      void writeAiUsageLog(adminClient, {
+        user_id: authenticatedUser.id,
+        is_guest: false,
+        ip: clientIp,
+        model: selectedModel || model,
+      });
     }
 
     if (!selectedReader) {

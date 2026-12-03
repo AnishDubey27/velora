@@ -118,6 +118,49 @@ export async function clearSupabaseBrowserState(swr?: {
   }
 }
 
+export async function signOutAndRedirectToLogin(
+  supabase: ReturnType<typeof createClient>,
+  swr?: {
+    mutate: ScopedMutator;
+    cache: Cache<unknown>;
+  },
+  targetPath: string = "/login"
+) {
+  try {
+    await supabase.auth.stopAutoRefresh().catch(() => undefined);
+
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const signOutPromise = supabase.auth.signOut({ scope: "global" });
+    const timeoutPromise = new Promise<{ error: Error }>((resolve) => {
+      timeoutId = setTimeout(
+        () => resolve({ error: new Error("Timed out waiting for global signOut") }),
+        5000
+      );
+    });
+
+    const { error } = await Promise.race([signOutPromise, timeoutPromise]);
+    if (timeoutId) clearTimeout(timeoutId);
+
+    if (error) {
+      console.error("[auth] Global signOut failed:", error);
+      const { error: localError } = await supabase.auth.signOut({ scope: "local" });
+      if (localError) {
+        console.error("[auth] Local signOut failed:", localError);
+      }
+    }
+  } catch (err) {
+    console.error("[auth] Unexpected error during signOut:", err);
+    try {
+      await supabase.auth.signOut({ scope: "local" });
+    } catch (localErr) {
+      console.error("[auth] Local signOut fallback failed:", localErr);
+    }
+  } finally {
+    await clearSupabaseBrowserState(swr);
+    window.location.assign(targetPath);
+  }
+}
+
 const navItems = [
   { key: "research" as NavKey, label: "Research", icon: Atom },
   { key: "dashboard" as NavKey, label: "Dashboard", icon: LayoutDashboard },
@@ -131,6 +174,8 @@ type AppShellProps = {
   onDashboard: () => void;
   onViewStock?: (symbol: string) => void;
   onStartChat?: (prompt: string) => void;
+  isGuest?: boolean;
+  onGuestSignUp?: () => void;
   children: ReactNode;
 };
 
@@ -140,6 +185,8 @@ export function AppShell({
   onDashboard, 
   onViewStock,
   onStartChat,
+  isGuest = false,
+  onGuestSignUp,
   children 
 }: AppShellProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -163,40 +210,7 @@ export function AppShell({
   const handleLogout = async () => {
     if (isLoggingOut) return;
     setIsLoggingOut(true);
-
-    try {
-      await supabase.auth.stopAutoRefresh().catch(() => undefined);
-
-      let timeoutId: ReturnType<typeof setTimeout> | undefined;
-      const signOutPromise = supabase.auth.signOut({ scope: "global" });
-      const timeoutPromise = new Promise<{ error: Error }>((resolve) => {
-        timeoutId = setTimeout(
-          () => resolve({ error: new Error("Timed out waiting for global signOut") }),
-          5000
-        );
-      });
-
-      const { error } = await Promise.race([signOutPromise, timeoutPromise]);
-      if (timeoutId) clearTimeout(timeoutId);
-
-      if (error) {
-        console.error("[auth] Global signOut failed:", error);
-        const { error: localError } = await supabase.auth.signOut({ scope: "local" });
-        if (localError) {
-          console.error("[auth] Local signOut failed:", localError);
-        }
-      }
-    } catch (err) {
-      console.error("[auth] Unexpected error during signOut:", err);
-      try {
-        await supabase.auth.signOut({ scope: "local" });
-      } catch (localErr) {
-        console.error("[auth] Local signOut fallback failed:", localErr);
-      }
-    } finally {
-      await clearSupabaseBrowserState({ mutate, cache });
-      window.location.assign("/login");
-    }
+    await signOutAndRedirectToLogin(supabase, { mutate, cache }, "/login");
   };
 
   return (
@@ -343,6 +357,8 @@ export function AppShell({
         <WatchlistDrawer
           isOpen={watchlistOpen}
           onClose={() => setWatchlistOpen(false)}
+          isGuest={isGuest}
+          onGuestSignUp={onGuestSignUp}
           onSelect={(symbol) => {
             if (onViewStock) onViewStock(symbol);
           }}

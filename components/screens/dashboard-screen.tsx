@@ -9,6 +9,8 @@ import { BuiMarketHeatmap } from "@/components/ui/bui-market-heatmap";
 import { BuiAnimatedTicker } from "@/components/ui/bui-animated-ticker";
 import { BuiInsightCards, type PortfolioLoadStatus } from "@/components/ui/bui-insight-cards";
 import { createClient } from "@/utils/supabase/client";
+import { isGuestUser } from "@/lib/guest";
+import { getDemoHoldingRows } from "@/lib/demo-portfolio";
 import { cn } from "@/lib/utils";
 import type { NavKey } from "@/lib/types";
 
@@ -187,6 +189,7 @@ function titleCase(value: string) {
 type DashboardScreenProps = {
   onNavigate?: (key: NavKey) => void;
   onViewStock?: (symbol: string) => void;
+  onGuestSignUp?: () => void;
 };
 
 type FetchError = Error & { status?: number; info?: unknown };
@@ -212,7 +215,7 @@ const fetcher = async (url: string): Promise<any> => {
   return body;
 };
 
-export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProps) {
+export function DashboardScreen({ onNavigate, onViewStock, onGuestSignUp }: DashboardScreenProps) {
   // Use SWR for standard API calls to enable client-side caching
   const {
     data: fearGreedRaw,
@@ -278,6 +281,7 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
   const [portfolioStats, setPortfolioStats] = useState<any>(null);
   const [portfolioStatus, setPortfolioStatus] = useState<PortfolioLoadStatus>("loading");
   const [portfolioError, setPortfolioError] = useState<string | null>(null);
+  const [isGuest, setIsGuest] = useState(false);
   const portfolioRequestIdRef = useRef(0);
 
   const fetchPortfolioData = useCallback(async () => {
@@ -302,40 +306,53 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
       const supabase = createClient();
 
       // 1. Resolve authenticated session (handles mobile wake / cookie hydration)
-      let hasUser = false;
+      let currentUser: { is_anonymous?: boolean | null } | null = null;
       const { data: sessionData } = await supabase.auth.getSession();
       if (sessionData?.session?.user) {
-        hasUser = true;
+        currentUser = sessionData.session.user;
       } else {
         const { data: userData } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
         if (userData?.user) {
-          hasUser = true;
+          currentUser = userData.user;
         }
       }
 
       if (portfolioRequestIdRef.current !== reqId) return;
 
-      if (!hasUser) {
+      if (!currentUser) {
+        setIsGuest(false);
         setPortfolioStats(null);
         setPortfolioStatus("unauthenticated");
         return;
       }
 
-      // 2. Fetch holdings (retry once after token refresh if JWT expired on mobile wake)
-      let { data: holdings, error: holdingsError } = await supabase
-        .from("holdings")
-        .select("*")
-        .order("created_at", { ascending: true });
+      const guestSession = isGuestUser(currentUser);
+      setIsGuest(guestSession);
 
-      if (holdingsError) {
-        const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({ data: { session: null } }));
-        if (refreshed?.session) {
-          const retry = await supabase
-            .from("holdings")
-            .select("*")
-            .order("created_at", { ascending: true });
-          holdings = retry.data;
-          holdingsError = retry.error;
+      // 2. Fetch holdings (sample demo portfolio for guests; Supabase holdings for signed-in users)
+      let holdings: any[] | null = null;
+      let holdingsError: any = null;
+
+      if (guestSession) {
+        holdings = getDemoHoldingRows();
+      } else {
+        const res = await supabase
+          .from("holdings")
+          .select("*")
+          .order("created_at", { ascending: true });
+        holdings = res.data;
+        holdingsError = res.error;
+
+        if (holdingsError) {
+          const { data: refreshed } = await supabase.auth.refreshSession().catch(() => ({ data: { session: null } }));
+          if (refreshed?.session) {
+            const retry = await supabase
+              .from("holdings")
+              .select("*")
+              .order("created_at", { ascending: true });
+            holdings = retry.data;
+            holdingsError = retry.error;
+          }
         }
       }
 
@@ -455,6 +472,7 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
         partial: Boolean(quotesData?.partial) || unavailableSymbols.length > 0,
         unavailableSymbols,
         fetchedAt: typeof quotesData?.fetchedAt === "string" ? quotesData.fetchedAt : undefined,
+        isDemo: guestSession,
       });
       setPortfolioStatus("ready");
     } catch (e: any) {
@@ -794,6 +812,8 @@ export function DashboardScreen({ onNavigate, onViewStock }: DashboardScreenProp
         onRetryPortfolio={fetchPortfolioData}
         onNavigatePortfolio={() => onNavigate?.("portfolio")}
         onSignIn={() => router.push("/login?next=dashboard")}
+        isGuest={isGuest}
+        onGuestSignUp={onGuestSignUp}
         indicators={indicators}
         fearGreed={fearGreed}
         vix={vix}

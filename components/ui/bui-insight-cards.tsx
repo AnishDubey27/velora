@@ -27,6 +27,7 @@ export type PortfolioSnapshotData = {
   partial?: boolean;
   unavailableSymbols?: string[];
   fetchedAt?: string;
+  isDemo?: boolean;
 };
 
 export type BuiInsightCardsProps = {
@@ -36,6 +37,8 @@ export type BuiInsightCardsProps = {
   onRetryPortfolio?: () => void;
   onNavigatePortfolio?: () => void;
   onSignIn?: () => void;
+  isGuest?: boolean;
+  onGuestSignUp?: () => void;
   indicators?: {
     sp500?: { symbol?: string; price?: number | null; changePercent?: number | null };
     bitcoin?: { symbol?: string; price?: number | null; changePercent?: number | null };
@@ -203,6 +206,8 @@ export function BuiInsightCards({
   onRetryPortfolio,
   onNavigatePortfolio,
   onSignIn,
+  isGuest = false,
+  onGuestSignUp,
   indicators,
   fearGreed,
   vix,
@@ -347,6 +352,14 @@ export function BuiInsightCards({
     if (resolvedPortfolioStatus === "error" || !isPortfolioReady || !portfolio) {
       return (
         <div className="flex flex-col items-center justify-center text-center py-6 px-3 space-y-3" data-testid="portfolio-snapshot-error">
+          {isGuest && (
+            <span
+              data-testid="demo-portfolio-badge"
+              className="inline-flex items-center rounded-full border border-amber-400/35 bg-amber-400/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200"
+            >
+              Demo portfolio
+            </span>
+          )}
           <div className="h-10 w-10 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-center justify-center text-rose-400">
             <AlertCircle size={20} />
           </div>
@@ -381,22 +394,45 @@ export function BuiInsightCards({
         })()
       : null;
 
+    const isDemoPortfolio = Boolean(portfolio.isDemo || isGuest);
+
     return (
       <div className="space-y-3.5" data-testid="portfolio-snapshot-ready">
         {/* Header Stats */}
         <div className="flex items-center justify-between">
           <div>
-            <span className="text-[11px] text-white/50 uppercase font-semibold flex items-center gap-1">
-              <Briefcase size={12} className="text-teal-400" /> Total Portfolio Value
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-white/50 uppercase font-semibold flex items-center gap-1">
+                <Briefcase size={12} className="text-teal-400" /> Total Portfolio Value
+              </span>
+              {isDemoPortfolio && (
+                <span
+                  data-testid="demo-portfolio-badge"
+                  className="inline-flex items-center rounded-full border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200"
+                >
+                  Demo portfolio
+                </span>
+              )}
+            </div>
             <p className="text-xl md:text-2xl font-mono font-bold text-white mt-0.5">
               {formatCurrency(totalVal)}
             </p>
-            {formattedFetchedAt && (
-              <p className="text-[10px] text-white/40 mt-0.5">
-                Live quotes · {formattedFetchedAt}
-              </p>
-            )}
+            <div className="flex flex-wrap items-center gap-2 mt-0.5">
+              {formattedFetchedAt && (
+                <p className="text-[10px] text-white/40">
+                  Live quotes · {formattedFetchedAt}
+                </p>
+              )}
+              {isDemoPortfolio && onGuestSignUp && (
+                <button
+                  type="button"
+                  onClick={onGuestSignUp}
+                  className="text-[10px] font-medium text-vel-teal hover:underline cursor-pointer"
+                >
+                  Sign up to save your own portfolio
+                </button>
+              )}
+            </div>
           </div>
           <div className="text-right space-y-1">
             <span
@@ -477,8 +513,8 @@ export function BuiInsightCards({
     {
       id: "portfolio-snapshot",
       title: "Portfolio Snapshot & Equity Curve",
-      subtitle: "Live Holdings, Total Value & Movers",
-      badge: "Portfolio Engine",
+      subtitle: portfolio?.isDemo || isGuest ? "Sample Holdings · Live Quotes" : "Live Holdings, Total Value & Movers",
+      badge: portfolio?.isDemo || isGuest ? "Demo portfolio" : "Portfolio Engine",
       content: renderPortfolioSnapshotContent(),
     },
 

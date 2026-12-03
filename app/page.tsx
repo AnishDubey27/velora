@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSWRConfig } from "swr";
 import { AnimatePresence, motion } from "framer-motion";
-import { AppShell, clearSupabaseBrowserState } from "@/components/app-shell";
+import { AppShell, clearSupabaseBrowserState, signOutAndRedirectToLogin } from "@/components/app-shell";
 import { createClient } from "@/utils/supabase/client";
+import { isGuestUser } from "@/lib/guest";
 import { DashboardScreen } from "@/components/screens/dashboard-screen";
 import { HeadlinesScreen } from "@/components/screens/headlines-screen";
 import { PortfolioScreen } from "@/components/screens/portfolio-screen";
@@ -38,9 +39,14 @@ export default function Home() {
   const [selectedStockSymbol, setSelectedStockSymbol] = useState<string>("");
   const [previousScreen, setPreviousScreen] = useState<NavKey>("research");
   const [authStatus, setAuthStatus] = useState<"checking" | "authenticated" | "unauthenticated">("checking");
+  const [isGuest, setIsGuest] = useState(false);
 
   const supabase = useMemo(() => createClient(), []);
   const { mutate, cache } = useSWRConfig();
+
+  const handleGuestSignUp = useCallback(() => {
+    void signOutAndRedirectToLogin(supabase, { mutate, cache }, "/login?mode=signup");
+  }, [supabase, mutate, cache]);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,6 +91,7 @@ export default function Home() {
           return;
         }
 
+        setIsGuest(isGuestUser(user));
         setAuthStatus("authenticated");
       } catch (err) {
         if (cancelled) return;
@@ -111,6 +118,7 @@ export default function Home() {
           clearTimeout(signOutTimer);
           signOutTimer = null;
         }
+        setIsGuest(isGuestUser(session.user));
         setAuthStatus("authenticated");
       }
     });
@@ -300,11 +308,11 @@ export default function Home() {
 
     switch (active) {
       case "dashboard":
-        return <DashboardScreen onNavigate={handleNavigate} onViewStock={handleViewStock} />;
+        return <DashboardScreen onNavigate={handleNavigate} onViewStock={handleViewStock} onGuestSignUp={handleGuestSignUp} />;
       case "headlines":
         return <HeadlinesScreen />;
       case "portfolio":
-        return <PortfolioScreen onViewStock={handleViewStock} onAnalyzePortfolio={handleAnalyzePortfolio} />;
+        return <PortfolioScreen onViewStock={handleViewStock} onAnalyzePortfolio={handleAnalyzePortfolio} onGuestSignUp={handleGuestSignUp} />;
       case "skill-intake":
         if (!selectedSkill) {
           setActive("research");
@@ -358,6 +366,8 @@ export default function Home() {
         return (
           <StockDetailScreen
             symbol={selectedStockSymbol}
+            isGuest={isGuest}
+            onGuestSignUp={handleGuestSignUp}
             onBack={() => { setActive(previousScreen); updateUrl(previousScreen); }}
             onStartChat={(prompt) => {
               setSkillContext(undefined);
@@ -382,7 +392,7 @@ export default function Home() {
           />
         );
     }
-  }, [active, skillLibraryOpen, skills, selectedInvestorCik, selectedStockSymbol, previousScreen, selectedSkill, chatPrompt, skillContext]);
+  }, [active, skillLibraryOpen, skills, selectedInvestorCik, selectedStockSymbol, previousScreen, selectedSkill, chatPrompt, skillContext, isGuest, handleGuestSignUp]);
 
   if (authStatus !== "authenticated") {
     return (
@@ -399,6 +409,8 @@ export default function Home() {
       onNavigate={handleNavigate}
       onDashboard={() => { setActive("dashboard"); updateUrl("dashboard"); }}
       onViewStock={handleViewStock}
+      isGuest={isGuest}
+      onGuestSignUp={handleGuestSignUp}
       onStartChat={(prompt) => {
         setSkillContext(undefined);
         setChatPrompt(prompt);

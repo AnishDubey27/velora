@@ -1,11 +1,13 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import useSWR from "swr";
 import { ArrowLeft, Star } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import type { StockQuote, StockProfile, WatchlistItem } from "@/lib/types";
+import { createClient } from "@/utils/supabase/client";
+import { isGuestUser } from "@/lib/guest";
 import { StockChart } from "@/components/stock/stock-chart";
 import { StockProfileTab } from "@/components/stock/stock-profile-tab";
 import { StockEarningsTab } from "@/components/stock/stock-earnings-tab";
@@ -24,14 +26,46 @@ const fetcher = (url: string) => fetch(url).then((res) => {
 type TabKey = "Profile" | "Earnings" | "Insider" | "News";
 const TABS: TabKey[] = ["Profile", "Earnings", "Insider", "News"];
 
-export function StockDetailScreen({ symbol, onBack, onStartChat }: { symbol: string; onBack: () => void; onStartChat?: (prompt: string) => void }) {
+export function StockDetailScreen({
+  symbol,
+  onBack,
+  onStartChat,
+  isGuest: isGuestProp,
+  onGuestSignUp,
+}: {
+  symbol: string;
+  onBack: () => void;
+  onStartChat?: (prompt: string) => void;
+  isGuest?: boolean;
+  onGuestSignUp?: () => void;
+}) {
   const [activeTab, setActiveTab] = useState<TabKey>("Profile");
   const [isWatchlisted, setIsWatchlisted] = useState(false);
   const [isTogglingWatchlist, setIsTogglingWatchlist] = useState(false);
+  const [detectedGuest, setDetectedGuest] = useState(false);
+  const supabase = useMemo(() => createClient(), []);
+
+  useEffect(() => {
+    if (typeof isGuestProp === "boolean") return;
+    let cancelled = false;
+    supabase.auth.getUser().then(({ data }) => {
+      if (!cancelled) {
+        setDetectedGuest(isGuestUser(data?.user));
+      }
+    }).catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isGuestProp, supabase]);
+
+  const isGuest = typeof isGuestProp === "boolean" ? isGuestProp : detectedGuest;
   
   const { data: quote, isLoading: isLoadingQuote } = useSWR<StockQuote>(`/api/stock/quote?symbol=${symbol}`, fetcher, { refreshInterval: 60000 });
   const { data: profile } = useSWR<StockProfile>(`/api/stock/profile?symbol=${symbol}`, fetcher);
-  const { data: watchlistData, mutate: mutateWatchlist } = useSWR<{ items: WatchlistItem[] }>('/api/watchlist', fetcher);
+  const { data: watchlistData, mutate: mutateWatchlist } = useSWR<{ items: WatchlistItem[] }>(
+    isGuest ? null : '/api/watchlist',
+    fetcher
+  );
 
   useEffect(() => {
     if (watchlistData?.items) {
@@ -40,7 +74,7 @@ export function StockDetailScreen({ symbol, onBack, onStartChat }: { symbol: str
   }, [watchlistData, symbol]);
 
   const toggleWatchlist = async () => {
-    if (isTogglingWatchlist) return;
+    if (isGuest || isTogglingWatchlist) return;
     setIsTogglingWatchlist(true);
     
     try {
@@ -106,16 +140,27 @@ export function StockDetailScreen({ symbol, onBack, onStartChat }: { symbol: str
               Ask Velora AI
             </button>
           )}
-          <button 
-            onClick={toggleWatchlist}
-            disabled={isTogglingWatchlist}
-            className={cn(
-              "p-2 rounded-full transition-colors",
-              isWatchlisted ? "text-[#F6C45F] hover:bg-[#F6C45F]/10" : "text-vel-muted hover:bg-white/5"
-            )}
-          >
-            <Star className="w-5 h-5" fill={isWatchlisted ? "currentColor" : "none"} />
-          </button>
+          {isGuest ? (
+            <button
+              type="button"
+              onClick={onGuestSignUp}
+              data-testid="stock-watchlist-guest-cta"
+              className="rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-[11px] font-medium text-white/75 hover:bg-white/10 hover:text-white transition-colors"
+            >
+              Sign up to save your own portfolio
+            </button>
+          ) : (
+            <button 
+              onClick={toggleWatchlist}
+              disabled={isTogglingWatchlist}
+              className={cn(
+                "p-2 rounded-full transition-colors",
+                isWatchlisted ? "text-[#F6C45F] hover:bg-[#F6C45F]/10" : "text-vel-muted hover:bg-white/5"
+              )}
+            >
+              <Star className="w-5 h-5" fill={isWatchlisted ? "currentColor" : "none"} />
+            </button>
+          )}
         </div>
       </div>
 

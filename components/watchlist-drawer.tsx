@@ -12,10 +12,21 @@ type WatchlistDrawerProps = {
   isOpen: boolean;
   onClose: () => void;
   onSelect: (symbol: string) => void;
+  isGuest?: boolean;
+  onGuestSignUp?: () => void;
 };
 
-export function WatchlistDrawer({ isOpen, onClose, onSelect }: WatchlistDrawerProps) {
-  const { data, error, isLoading } = useSWR<{ items: WatchlistItem[] }>('/api/watchlist', fetcher);
+export function WatchlistDrawer({
+  isOpen,
+  onClose,
+  onSelect,
+  isGuest = false,
+  onGuestSignUp,
+}: WatchlistDrawerProps) {
+  const { data, error, isLoading } = useSWR<{ items: WatchlistItem[] }>(
+    isOpen && !isGuest ? '/api/watchlist' : null,
+    fetcher
+  );
 
   return (
     <AnimatePresence>
@@ -49,7 +60,26 @@ export function WatchlistDrawer({ isOpen, onClose, onSelect }: WatchlistDrawerPr
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 app-scroll">
-              {isLoading ? (
+              {isGuest ? (
+                <div className="flex flex-col h-full items-center justify-center text-center text-white/60 gap-3 px-4">
+                  <Star size={32} className="text-white/15" />
+                  <p className="text-sm font-medium text-white">Watchlist is read-only in Guest Mode</p>
+                  <p className="text-xs text-white/50">Sign up to save your own portfolio</p>
+                  {onGuestSignUp && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onGuestSignUp();
+                      }}
+                      data-testid="watchlist-drawer-guest-cta"
+                      className="mt-1 rounded-full bg-vel-teal px-4 py-2 text-xs font-semibold text-[#041018] transition hover:opacity-90"
+                    >
+                      Sign up to save your own portfolio
+                    </button>
+                  )}
+                </div>
+              ) : isLoading ? (
                 <div className="flex h-full items-center justify-center text-white/40">
                   <Loader2 className="animate-spin" size={24} />
                 </div>

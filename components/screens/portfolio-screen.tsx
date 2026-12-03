@@ -26,7 +26,11 @@ import { BuiPortfolioAnalytics } from "@/components/ui/bui-portfolio-analytics";
 import { BuiRecordsTable, HoldingRow } from "@/components/ui/bui-records-table";
 import { cn, formatCurrency } from "@/lib/utils";
 import { createClient } from "@/utils/supabase/client";
+import { isGuestUser } from "@/lib/guest";
+import { DEMO_PORTFOLIO_HOLDINGS } from "@/lib/demo-portfolio";
+import { signOutAndRedirectToLogin } from "@/components/app-shell";
 import { useRouter } from "next/navigation";
+import { useSWRConfig } from "swr";
 
 // Expanded local index to prevent rate-limiting on keystrokes
 const TICKER_INDEX = [
@@ -160,9 +164,11 @@ function PortfolioLoadingSkeleton() {
 export function PortfolioScreen({
   onViewStock,
   onAnalyzePortfolio,
+  onGuestSignUp,
 }: {
   onViewStock?: (symbol: string) => void;
   onAnalyzePortfolio?: () => void;
+  onGuestSignUp?: () => void;
 }) {
   const [holdings, setHoldings] = useState<HoldingRecord[]>([]);
   const [holdingsError, setHoldingsError] = useState<string | null>(null);
@@ -177,6 +183,7 @@ export function PortfolioScreen({
   const [sp500ChangePercent, setSp500ChangePercent] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [user, setUser] = useState<any>(null);
+  const [isGuest, setIsGuest] = useState(false);
 
   // Edit Mode & Autocomplete State
   const [isEditing, setIsEditing] = useState(false);
@@ -190,9 +197,18 @@ export function PortfolioScreen({
   const searchRef = useRef<HTMLDivElement>(null);
   const quoteRequestIdRef = useRef(0);
   const supabase = useMemo(() => createClient(), []);
+  const { mutate, cache } = useSWRConfig();
   const router = useRouter();
 
-  // 1. Fetch Session & Holdings from Supabase
+  const handleGuestSignUp = useCallback(() => {
+    if (onGuestSignUp) {
+      onGuestSignUp();
+      return;
+    }
+    void signOutAndRedirectToLogin(supabase, { mutate, cache }, "/login?mode=signup");
+  }, [onGuestSignUp, supabase, mutate, cache]);
+
+  // 1. Fetch Session & Holdings from Supabase (or sample demo portfolio for guests)
   const loadPortfolio = useCallback(async () => {
     setLoading(true);
     setHoldingsError(null);
@@ -201,12 +217,30 @@ export function PortfolioScreen({
 
       if (!session) {
         setUser(null);
+        setIsGuest(false);
         setHoldings([]);
         setLoading(false);
         return;
       }
 
       setUser(session.user);
+      const guestSession = isGuestUser(session.user);
+      setIsGuest(guestSession);
+
+      if (guestSession) {
+        setIsEditing(false);
+        setHoldings(
+          DEMO_PORTFOLIO_HOLDINGS.map((h) => ({
+            id: h.id,
+            symbol: h.symbol,
+            name: h.name,
+            shares: h.shares,
+            purchasePrice: h.purchasePrice,
+          }))
+        );
+        setLoading(false);
+        return;
+      }
 
       const { data, error } = await supabase
         .from("holdings")
@@ -640,7 +674,7 @@ export function PortfolioScreen({
 
   // 3. Database Mutations
   const addHolding = async () => {
-    if (!newSymbol || !newShares || !newPrice || !user) return;
+    if (isGuest || !newSymbol || !newShares || !newPrice || !user) return;
 
     const symbol = newSymbol.trim().toUpperCase();
     const sharesNum = parseFloat(newShares);
@@ -721,7 +755,7 @@ export function PortfolioScreen({
   };
 
   const removeHolding = async (symbol: string, id?: string) => {
-    if (!id) return;
+    if (isGuest || !id) return;
     const { error } = await supabase.from("holdings").delete().eq("id", id);
     if (error) {
       console.error("Failed to remove holding:", symbol, error);
@@ -805,7 +839,22 @@ export function PortfolioScreen({
       <div className="mb-4 px-2">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-xs font-black uppercase tracking-widest text-white/60">PORTFOLIO</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs font-black uppercase tracking-widest text-white/60">PORTFOLIO</p>
+              {isGuest && (
+                <span
+                  data-testid="demo-portfolio-badge"
+                  className="inline-flex items-center rounded-full border border-amber-400/35 bg-amber-400/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200"
+                >
+                  Demo portfolio
+                </span>
+              )}
+            </div>
+            {isGuest && (
+              <p className="mt-1 text-[11px] text-white/55">
+                Sample holdings with live market quotes · Read-only guest preview
+              </p>
+            )}
 
             {holdings.length === 0 ? (
               <>
@@ -921,13 +970,25 @@ export function PortfolioScreen({
                 Analyze using Velora
               </button>
             )}
-            <button
-              onClick={() => setIsEditing(!isEditing)}
-              className="rounded-full bg-white/10 p-2 text-white transition-colors hover:bg-white/20"
-              aria-label={isEditing ? "Finish editing portfolio" : "Edit portfolio"}
-            >
-              {isEditing ? <Check size={18} className="text-green-400" /> : <Edit2 size={18} />}
-            </button>
+            {isGuest ? (
+              <button
+                type="button"
+                onClick={handleGuestSignUp}
+                data-testid="portfolio-guest-signup-cta"
+                className="inline-flex items-center gap-1.5 rounded-full border border-vel-teal/35 bg-vel-teal/10 px-3.5 py-1.5 text-xs font-semibold text-vel-teal transition hover:bg-vel-teal/20"
+              >
+                <LogIn size={13} />
+                Sign up to save your own portfolio
+              </button>
+            ) : (
+              <button
+                onClick={() => setIsEditing(!isEditing)}
+                className="rounded-full bg-white/10 p-2 text-white transition-colors hover:bg-white/20"
+                aria-label={isEditing ? "Finish editing portfolio" : "Edit portfolio"}
+              >
+                {isEditing ? <Check size={18} className="text-green-400" /> : <Edit2 size={18} />}
+              </button>
+            )}
           </div>
         </div>
 
