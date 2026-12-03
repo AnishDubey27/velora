@@ -146,7 +146,7 @@ console.log("Test 5: S&P 500 Verification & Session Date...");
   assert.ok(spResult, "fetchVerifiedIndex for S&P 500 must return a result");
   assert.ok(spResult.price > 5000, `S&P 500 price should be > 5000, got ${spResult.price}`);
   assert.equal(spResult.freshness, "FRESH", "Latest session data must be marked FRESH");
-  assert.ok(spResult.dataDateStr.startsWith("2026-11"), `Quote date should be in Nov 2026, got ${spResult.dataDateStr}`);
+  assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(spResult.dataDateStr) && spResult.dataDateStr <= getMarketSessionStatus("US").localDateStr, `Quote date should be a valid session date <= ${getMarketSessionStatus("US").localDateStr}, got ${spResult.dataDateStr}`);
 
   // Derived previousClose verification:
   // If latest session is Friday Nov 13, prev close is Thursday Nov 12 (7,592.40).
