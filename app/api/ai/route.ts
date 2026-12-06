@@ -17,6 +17,7 @@ import { tavilySearch, isTavilyConfigured } from "@/lib/tavily";
 import { createCostBasisStreamGuard } from "@/lib/cost-basis-guard";
 import { getSkillById } from "@/lib/skills-catalog";
 import { checkRateLimit, getClientIp, rateLimitHeaders } from "@/lib/rate-limit";
+import { observeApiRequest } from "@/lib/metrics";
 import {
   SUPPORTED_INDICES,
   getMarketSessionStatus,
@@ -203,7 +204,7 @@ async function writeAiUsageLog(
   }
 }
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   try {
     // 0a. Enforce valid Supabase session
     const authResult = await (async () => {
@@ -1890,6 +1891,23 @@ The user is signed in and requesting a portfolio health check or portfolio revie
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Request failed." },
       { status: 502 }
+    );
+  }
+}
+
+export async function POST(request: Request) {
+  const start = performance.now();
+  let status = 500;
+  try {
+    const response = await handlePost(request);
+    status = response.status;
+    return response;
+  } finally {
+    observeApiRequest(
+      "/api/ai",
+      request.method,
+      status,
+      (performance.now() - start) / 1000,
     );
   }
 }
