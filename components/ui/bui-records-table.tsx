@@ -179,7 +179,7 @@ export function BuiRecordsTable({
         </div>
 
         {/* Density Selector */}
-        <div className="flex items-center gap-1 self-end sm:self-auto">
+        <div className="hidden md:flex items-center gap-1 self-end sm:self-auto">
           <span className="text-[11px] text-white/40 mr-1.5 font-medium flex items-center gap-1">
             <SlidersHorizontal size={11} /> Density:
           </span>
@@ -201,8 +201,102 @@ export function BuiRecordsTable({
         </div>
       </div>
 
+      {/* Mobile Stacked Holding Cards (zero horizontal scroll) */}
+      <div className="block md:hidden divide-y divide-white/5" data-testid="mobile-holdings-cards">
+        {filteredAndSorted.length === 0 ? (
+          <div className="px-4 py-8 text-center text-xs text-white/40">
+            No matching holdings found.
+          </div>
+        ) : (
+          filteredAndSorted.map((holding) => {
+            const isProfit = holding.totalReturn >= 0;
+
+            return (
+              <div
+                key={holding.id || holding.symbol}
+                onClick={() => onSelectStock?.(holding.symbol)}
+                className="cursor-pointer px-3.5 py-3 transition-colors hover:bg-white/[0.03] active:bg-white/[0.05]"
+                data-testid={`mobile-holding-card-${holding.symbol}`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-sm font-bold text-white">
+                        {holding.symbol}
+                      </span>
+                      <span
+                        className={cn(
+                          "rounded px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider shrink-0",
+                          isProfit
+                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                            : "bg-rose-500/10 text-rose-400 border border-rose-500/20"
+                        )}
+                      >
+                        {isProfit ? "WINNER" : "LAGGING"}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-[11px] text-white/50">
+                      {holding.name} · {holding.shares} sh @ {formatCurrency(holding.purchasePrice)}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="font-mono text-sm font-semibold tabular-nums text-white">
+                      {formatCurrency(holding.value)}
+                    </div>
+                    <div className="text-[10px] font-medium uppercase tracking-wider text-white/40">
+                      Market Value
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-2.5 grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] items-start gap-2 border-t border-white/5 pt-2 text-[11px]">
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-white/40">
+                      Total Cost
+                    </div>
+                    <div className="mt-0.5 font-mono tabular-nums text-white/75">
+                      {formatCurrency(holding.totalCost)}
+                    </div>
+                  </div>
+
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-white/40">
+                      Total Return
+                    </div>
+                    <div
+                      className={cn(
+                        "mt-0.5 flex flex-wrap items-baseline gap-x-1 font-mono font-medium tabular-nums",
+                        isProfit ? "text-emerald-400" : "text-rose-400"
+                      )}
+                    >
+                      <span>
+                        {isProfit ? "+" : ""}
+                        {formatCurrency(holding.totalReturn)}
+                      </span>
+                      <span className="text-[10px] opacity-85">
+                        ({isProfit ? "+" : ""}
+                        {holding.totalReturnPercent.toFixed(2)}%)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 text-right">
+                    <div className="text-[10px] uppercase tracking-wider text-white/40">
+                      Weight
+                    </div>
+                    <div className="mt-0.5 font-mono font-medium tabular-nums text-white/80">
+                      {(holding.weight ?? 0).toFixed(1)}%
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
       {/* Responsive Table Container with Resizable Columns */}
-      <div className="overflow-x-auto app-scroll">
+      <div className="hidden md:block overflow-x-auto app-scroll">
         <table 
           style={{ width: `${totalTableWidth}px`, minWidth: "100%" }}
           className="text-left border-collapse text-xs table-fixed"

@@ -301,6 +301,26 @@ export function AppShell({
             onWatchlistClick={() => setWatchlistOpen(true)}
           />
 
+          {isGuest && (
+            <div
+              data-testid="guest-mode-banner"
+              className="md:hidden flex-none border-b border-amber-400/20 bg-amber-400/10 px-3 py-1.5 text-[11px] leading-snug text-amber-100/90"
+            >
+              <p>
+                You&apos;re exploring Velora as a guest. Portfolio &amp; chat use a sample demo portfolio.{" "}
+                <button
+                  type="button"
+                  onClick={() => onGuestSignUp?.()}
+                  data-testid="guest-banner-signup"
+                  className="font-semibold text-vel-teal underline underline-offset-2 hover:text-white"
+                >
+                  Sign up to save your own data
+                </button>
+                .
+              </p>
+            </div>
+          )}
+
           {/* Main scrollable area (clears fixed mobile bottom nav) */}
           {(() => {
             const isChatActive = active === "chat" || active === "research";

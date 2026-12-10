@@ -837,7 +837,7 @@ export function PortfolioScreen({
   return (
     <section className="pb-5 pt-2">
       <div className="mb-4 px-2">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-xs font-black uppercase tracking-widest text-white/60">PORTFOLIO</p>
@@ -927,11 +927,11 @@ export function PortfolioScreen({
               <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] text-white/55">
                 {formattedFetchedAt && (
                   <span
-                    className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 font-mono text-white/70"
+                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 font-mono text-white/70"
                     title={quotesFetchedAt || undefined}
                     data-testid="portfolio-fetched-at"
                   >
-                    <Clock size={11} className="text-vel-teal" />
+                    <Clock size={11} className="shrink-0 text-vel-teal" />
                     Quotes updated {formattedFetchedAt}
                   </span>
                 )}
@@ -960,7 +960,7 @@ export function PortfolioScreen({
             )}
           </div>
 
-          <div className="flex flex-none items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 sm:flex-none">
             {!isEditing && (
               <button
                 onClick={onAnalyzePortfolio}
@@ -1080,7 +1080,7 @@ export function PortfolioScreen({
       {/* Portfolio Holdings & Allocation Breakdown */}
       <div className="px-1">
         {!isEditing && (
-          <div className="mb-3 flex items-center justify-between px-1">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
             <span className="text-xs font-bold uppercase tracking-wider text-teal-300">
               Holdings Breakdown
             </span>
@@ -1158,7 +1158,58 @@ export function PortfolioScreen({
                   </span>
                 </div>
 
-                <div className="overflow-x-auto app-scroll">
+                {/* Mobile Stacked Unavailable Holdings */}
+                <div
+                  className="block md:hidden divide-y divide-white/5"
+                  data-testid="mobile-unavailable-holdings-cards"
+                >
+                  {portfolioStats.unavailableHoldings.map((holding) => (
+                    <div
+                      key={holding.id || holding.symbol}
+                      onClick={() => onViewStock?.(holding.symbol)}
+                      className="cursor-pointer px-3.5 py-3 transition-colors hover:bg-white/[0.03]"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-sm font-bold text-white">
+                              {holding.symbol}
+                            </span>
+                            <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-amber-300">
+                              {holding.isPendingQuote ? "loading quote" : "price unavailable"}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 truncate text-[11px] text-white/50">
+                            {holding.name}
+                          </p>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <div className="font-mono text-xs font-medium text-amber-200">
+                            {holding.isPendingQuote ? "Loading quote..." : "Price unavailable"}
+                          </div>
+                          <div className="text-[10px] text-white/45">
+                            Excluded from totals
+                          </div>
+                        </div>
+                      </div>
+                      <div className="mt-2 flex items-center justify-between border-t border-white/5 pt-2 text-[11px]">
+                        <div>
+                          <span className="text-[10px] uppercase tracking-wider text-white/40">
+                            Cost Basis:{" "}
+                          </span>
+                          <span className="font-mono text-white/80">
+                            {formatCurrency(holding.costBasis)}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-amber-300/75">
+                          at cost · live price unavailable
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="hidden md:block overflow-x-auto app-scroll">
                   <table className="w-full min-w-[640px] border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-white/10 bg-white/[0.02] text-[10.5px] font-semibold uppercase tracking-wider text-white/50">
@@ -1247,7 +1298,7 @@ export function PortfolioScreen({
               </div>
             )}
 
-            <div className={cn("grid gap-3", isEditing ? "grid-cols-1" : "mt-4 grid-cols-2")}>
+            <div className={cn("grid gap-3", isEditing ? "grid-cols-1" : "mt-4 grid-cols-1 sm:grid-cols-2")}>
               <AnimatePresence>
                 {(isEditing ? portfolioStats.allHoldings : portfolioStats.pricedHoldings).map(
                   (holding, i) => (
