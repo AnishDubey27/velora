@@ -109,13 +109,26 @@ console.log("Test 4: Live Verified Index Fetch & Nifty Session Derivation...");
   assert.ok(niftyResult.price > 20000, `Nifty price should be > 20000, got ${niftyResult.price}`);
   assert.ok(niftyResult.candles.length > 0, "Historical candles should be populated");
   
-  // Historical query for Nov 12, 2026
-  const targetCandle = niftyResult.candles.find(c => c.date === "2026-11-12");
-  assert.ok(targetCandle, "Historical target candle for 2026-11-12 must be found");
-  assert.equal(targetCandle.date, "2026-11-12");
-  // The verified close for Nifty 50 on Nov 12, 2026 was 25,299.35
-  const diff = Math.abs(targetCandle.close - 25299.35);
-  assert.ok(diff < 2.0, `Expected Nifty close on Nov 12 to be ~25,299.35, got ${targetCandle.close}`);
+  // Dynamic rolling window check (derived from current IN session date so it never rots)
+  const inTodayStr = getMarketSessionStatus("IN").localDateStr;
+  const inTodayMs = Date.parse(`${inTodayStr}T00:00:00Z`);
+  const windowStartStr = new Date(inTodayMs - 35 * 86_400_000).toISOString().slice(0, 10);
+  const targetCandle = niftyResult.candles.find(c => c.date === niftyResult.previousCloseDateStr);
+  assert.ok(targetCandle, `Historical target candle for ${niftyResult.previousCloseDateStr} must be found`);
+  assert.ok(
+    /^\d{4}-\d{2}-\d{2}$/.test(targetCandle.date) &&
+      targetCandle.date >= windowStartStr &&
+      targetCandle.date <= inTodayStr,
+    `Target candle date must fall within rolling session window [${windowStartStr}, ${inTodayStr}], got ${targetCandle.date}`
+  );
+  assert.ok(
+    targetCandle.date < niftyResult.dataDateStr,
+    `Previous close candle date (${targetCandle.date}) must precede session date (${niftyResult.dataDateStr})`
+  );
+  assert.ok(
+    Number.isFinite(targetCandle.close) && Math.abs(targetCandle.close - niftyResult.previousClose) < 0.01,
+    `Expected Nifty close on ${targetCandle.date} to match previousClose (${niftyResult.previousClose}), got ${targetCandle.close}`
+  );
 
   // Derived previousClose verification:
   // For Monday Nov 16, previous close is Friday Nov 13 candle (25,144.30).
