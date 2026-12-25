@@ -6,7 +6,7 @@ import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import type { Skill } from "@/lib/types";
 import { BuiModelSelector } from "@/components/ui/bui-model-selector";
-import { DEFAULT_MODEL } from "@/lib/nvidia";
+import { DEFAULT_MODEL, isAllowedGeminiModel } from "@/lib/gemini";
 
 type ResearchScreenProps = {
   skills: Skill[];
@@ -31,7 +31,7 @@ export function ResearchScreen({ skills, onOpenSkills, onStartChat, onSelectSkil
     if (typeof window !== "undefined") {
       try {
         const saved = localStorage.getItem("velora_chat_model_v1");
-        if (saved && (saved.includes("minimax") || saved.includes("nemotron"))) {
+        if (saved && isAllowedGeminiModel(saved)) {
           return saved;
         }
       } catch {}
@@ -75,7 +75,7 @@ export function ResearchScreen({ skills, onOpenSkills, onStartChat, onSelectSkil
           </div>
           <div>
             <h2 className="text-[15px] font-semibold text-white">Velora AI</h2>
-            <p className="text-[11px] text-white/50">Powered by NVIDIA NIM & Tavily</p>
+            <p className="text-[11px] text-white/50">Powered by Google Gemini & Tavily</p>
           </div>
         </div>
         <div className="flex-1" />

@@ -1,6 +1,11 @@
 export const dynamic = 'force-dynamic';
 import { NextResponse } from "next/server";
-import { getNvidiaFallbackChain, NVIDIA_API_URL } from "@/lib/nvidia";
+import {
+  buildGeminiRequestBody,
+  extractGeminiTextFromResponse,
+  getGeminiFallbackChain,
+  getGeminiGenerateUrl,
+} from "@/lib/gemini";
 import { getEnv } from "@/lib/env";
 import { tavilySearch, isTavilyConfigured } from "@/lib/tavily";
 
@@ -10,11 +15,11 @@ export async function GET(request: Request) {
   // Opt into dynamic rendering to prevent build-time static generation with missing keys
   const _url = request.url;
   const marketauxKey = getEnv('MARKETAUX_API_KEY');
-  const nvidiaKey = getEnv('NVIDIA_API_KEY');
+  const geminiKey = getEnv('GEMINI_API_KEY');
 
-  if (!nvidiaKey) {
+  if (!geminiKey) {
     return NextResponse.json(
-      { error: "NVIDIA_API_KEY is not configured for market snapshot synthesis." },
+      { error: "GEMINI_API_KEY is not configured for market snapshot synthesis." },
       { status: 500 }
     );
   }
@@ -88,47 +93,49 @@ export async function GET(request: Request) {
       context = articles.map((a: any) => `- ${a.title}: ${a.description}`).join("\n");
     }
 
-    // 3. Synthesize with NVIDIA NIM using centralized allowlisted fallback chain
+    // 3. Synthesize with Google Gemini using centralized allowlisted fallback chain
     const prompt = `You are a professional financial analyst. Based on the following recent news headlines, synthesize a market snapshot. Return ONLY a valid JSON object with exactly two keys: "title" (a punchy, 5-7 word headline summarizing the overall sentiment) and "summary" (a 2-sentence paragraph summarizing the key takeaways). Do not use markdown formatting like \`\`\`json.\n\n${tavilyAnswer ? `AI Summary: ${tavilyAnswer}\n\n` : ""}News:\n${context}`;
 
-    const modelsToTry = getNvidiaFallbackChain(undefined);
+    const modelsToTry = getGeminiFallbackChain(undefined);
     let responseText = "";
     let lastModelError: unknown = null;
 
     for (const attemptModel of modelsToTry) {
       try {
-        const aiRes = await fetch(NVIDIA_API_URL, {
+        const requestBody = buildGeminiRequestBody({
+          model: attemptModel,
+          messages: [{ role: "user", content: prompt }],
+          temperature: 0.2,
+          maxOutputTokens: 1024,
+          responseMimeType: "application/json",
+        });
+
+        const aiRes = await fetch(getGeminiGenerateUrl(attemptModel), {
           method: "POST",
           headers: {
-            "Authorization": `Bearer ${nvidiaKey}`,
-            "Content-Type": "application/json"
+            "x-goog-api-key": geminiKey,
+            "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            model: attemptModel,
-            messages: [{ role: "user", content: prompt }],
-            temperature: 0.2,
-            max_tokens: 150,
-            chat_template_kwargs: { enable_thinking: false },
-          }),
+          body: JSON.stringify(requestBody),
           signal: AbortSignal.timeout(10000),
         });
 
         if (!aiRes.ok) {
-          const errMsg = `NVIDIA model ${attemptModel} failed: HTTP ${aiRes.status}`;
+          const errMsg = `Gemini model ${attemptModel} failed: HTTP ${aiRes.status}`;
           console.warn(`[/api/dashboard/snapshot] ${errMsg}`);
           lastModelError = new Error(errMsg);
           continue;
         }
 
         const aiData = await aiRes.json();
-        const candidateText = aiData?.choices?.[0]?.message?.content;
+        const candidateText = extractGeminiTextFromResponse(aiData);
         if (typeof candidateText === "string" && candidateText.trim().length > 0) {
           responseText = candidateText;
           break;
         }
 
-        console.warn(`[/api/dashboard/snapshot] NVIDIA model ${attemptModel} returned empty content`);
-        lastModelError = new Error(`NVIDIA model ${attemptModel} returned empty content`);
+        console.warn(`[/api/dashboard/snapshot] Gemini model ${attemptModel} returned empty content`);
+        lastModelError = new Error(`Gemini model ${attemptModel} returned empty content`);
       } catch (modelErr) {
         console.error(`[/api/dashboard/snapshot] Model ${attemptModel} attempt failed:`, modelErr);
         lastModelError = modelErr;
@@ -138,7 +145,7 @@ export async function GET(request: Request) {
     if (!responseText) {
       throw lastModelError instanceof Error
         ? lastModelError
-        : new Error("All NVIDIA fallback models failed");
+        : new Error("All Gemini fallback models failed");
     }
     
     // Clean up potential markdown formatting

@@ -9,10 +9,16 @@ import { getEnv } from "@/lib/env";
 import { isGuestModeEnabled, isGuestUser } from "@/lib/guest";
 import { getDemoHoldingRows } from "@/lib/demo-portfolio";
 import {
-  getNvidiaFallbackChain,
-  NVIDIA_API_URL,
-  resolveNvidiaModel,
-} from "@/lib/nvidia";
+  buildGeminiRequestBody,
+  DEEP_MODEL,
+  extractGeminiFinishReason,
+  extractGeminiTextFromResponse,
+  GEMINI_MODEL_MAX_TOKENS,
+  getGeminiFallbackChain,
+  getGeminiStreamUrl,
+  GUEST_MODEL,
+  resolveGeminiModel,
+} from "@/lib/gemini";
 import { tavilySearch, isTavilyConfigured } from "@/lib/tavily";
 import { createCostBasisStreamGuard } from "@/lib/cost-basis-guard";
 import { getSkillById } from "@/lib/skills-catalog";
@@ -179,7 +185,7 @@ const MIN_TOKENS = 1;
 const MAX_TOKENS = 4096;
 const USER_RATE_LIMIT = { limit: 20, windowMs: 60_000 };
 const IP_RATE_LIMIT = { limit: 30, windowMs: 60_000 };
-const GUEST_FAST_MODEL = "nvidia/nemotron-3.5-bolt-e4b";
+const GUEST_FAST_MODEL = GUEST_MODEL;
 const GUEST_MAX_TOKENS = 1024;
 const GUEST_WINDOW_MAX_REQUESTS = 10;
 const GUEST_WINDOW_MS = 60_000;
@@ -447,7 +453,7 @@ async function handlePost(request: Request) {
         { status: 400 }
       );
     }
-    const model = isGuest ? GUEST_FAST_MODEL : resolveNvidiaModel(payload.model);
+    const model = isGuest ? GUEST_FAST_MODEL : resolveGeminiModel(payload.model);
 
     // Validate skillId against server-side allowlist (client systemPrompt is never accepted)
     let selectedSkill: ReturnType<typeof getSkillById>;
@@ -488,7 +494,10 @@ async function handlePost(request: Request) {
       );
     }
 
-    let clampedMaxTokens = MAX_TOKENS;
+    const maxTokensCap = isGuest
+      ? GUEST_MAX_TOKENS
+      : (GEMINI_MODEL_MAX_TOKENS[model] ?? MAX_TOKENS);
+    let clampedMaxTokens = maxTokensCap;
     if (payload.max_tokens !== undefined && payload.max_tokens !== null) {
       if (
         typeof payload.max_tokens !== "number" ||
@@ -500,7 +509,7 @@ async function handlePost(request: Request) {
         );
       }
       clampedMaxTokens = Math.min(
-        MAX_TOKENS,
+        maxTokensCap,
         Math.max(MIN_TOKENS, Math.trunc(payload.max_tokens))
       );
     }
@@ -552,10 +561,10 @@ async function handlePost(request: Request) {
       });
     }
 
-    const apiKey = getEnv('NVIDIA_API_KEY');
+    const apiKey = getEnv('GEMINI_API_KEY');
     if (!apiKey) {
       return NextResponse.json(
-        { error: "NVIDIA API key not configured on server.", status: 500 },
+        { error: "Gemini API key not configured on server.", status: 500 },
         { status: 500 }
       );
     }
@@ -1508,10 +1517,10 @@ The user is signed in and requesting a portfolio health check or portfolio revie
     messages.push(...rawMessages);
 
     // ── Model Selection & Fallback Hierarchy ─────────────────────────
-    const modelsToTry = isGuest ? [GUEST_FAST_MODEL] : getNvidiaFallbackChain(model);
-    const isDeepMode = modelsToTry[0] === "minimaxai/minimax-m3.1-flash";
+    const modelsToTry = isGuest ? [GUEST_FAST_MODEL] : getGeminiFallbackChain(model);
+    const isDeepMode = modelsToTry[0] === DEEP_MODEL;
 
-    // Start guest usage log insert concurrently with NVIDIA request so it adds 0ms latency
+    // Start guest usage log insert concurrently with Gemini request so it adds 0ms latency
     // and can fail closed before any streamed byte is sent if logging fails.
     const guestLogPromise = isGuest
       ? writeAiUsageLog(adminClient, {
@@ -1531,9 +1540,9 @@ The user is signed in and requesting a portfolio health check or portfolio revie
 
     // ── First-Visible-Token Guard Loop ─────────────────────────────
     // For each model in the fallback chain:
-    // 1. Fetch with enable_thinking: false
+    // 1. Send request with structured Gemini config & thought filtering
     // 2. Wait up to 15s for the first VISIBLE content token
-    // 3. If model stalls (e.g. burns reasoning or freezes), abort and switch to fallback
+    // 3. If model stalls or returns an error, abort and switch to fallback
     for (const attemptModel of modelsToTry) {
       console.log(`[AI Routing] Initiating attempt with ${attemptModel} (Mode: ${isDeepMode ? 'Deep' : 'Fast'})`);
       const modelAttemptStart = Date.now();
@@ -1545,22 +1554,20 @@ The user is signed in and requesting a portfolio health check or portfolio revie
       }, 15000);
 
       try {
-        const isMiniMax = attemptModel.includes("minimax");
-
-        const requestBody: any = {
+        const attemptMaxTokens = isGuest
+          ? clampedMaxTokens
+          : Math.min(clampedMaxTokens, GEMINI_MODEL_MAX_TOKENS[attemptModel] ?? MAX_TOKENS);
+        const requestBody = buildGeminiRequestBody({
           model: attemptModel,
           messages,
-          temperature: clampedTemperature ?? (isMiniMax ? 0.4 : 0.2),
-          max_tokens: clampedMaxTokens,
-          stream: true,
-          // CRITICAL: Unconditionally disable thinking across models so reasoning doesn't burn budget
-          chat_template_kwargs: { enable_thinking: false },
-        };
+          temperature: clampedTemperature ?? (attemptModel === DEEP_MODEL ? 0.4 : 0.2),
+          maxOutputTokens: attemptMaxTokens,
+        });
 
-        const res = await fetch(NVIDIA_API_URL, {
+        const res = await fetch(getGeminiStreamUrl(attemptModel), {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${apiKey}`,
+            "x-goog-api-key": apiKey,
             "Content-Type": "application/json",
           },
           body: JSON.stringify(requestBody),
@@ -1570,7 +1577,7 @@ The user is signed in and requesting a portfolio health check or portfolio revie
         if (!res.ok || !res.body) {
           clearTimeout(firstTokenTimer);
           const errText = await res.text().catch((textErr) => {
-            console.error(`[/api/ai] Failed to read NVIDIA error body for ${attemptModel}:`, textErr);
+            console.error(`[/api/ai] Failed to read Gemini error body for ${attemptModel}:`, textErr);
             return "";
           });
           console.warn(`Attempt with ${attemptModel} returned HTTP ${res.status}: ${errText.slice(0, 150)}`);
@@ -1602,7 +1609,7 @@ The user is signed in and requesting a portfolio health check or portfolio revie
             if (trimmed.startsWith("data: ")) {
               try {
                 const json = JSON.parse(trimmed.slice(6));
-                let token = json.choices?.[0]?.delta?.content || "";
+                let token = extractGeminiTextFromResponse(json);
 
                 if (token) {
                   // Filter out <think> tags if present
@@ -1789,13 +1796,12 @@ The user is signed in and requesting a portfolio health check or portfolio revie
               if (trimmed.startsWith("data: ")) {
                 try {
                   const json = JSON.parse(trimmed.slice(6));
-                  const choice = json.choices?.[0];
-                  if (choice?.finish_reason) {
-                    finishReason = choice.finish_reason;
+                  const chunkFinishReason = extractGeminiFinishReason(json);
+                  if (chunkFinishReason) {
+                    finishReason = chunkFinishReason;
                   }
 
-                  const delta = choice?.delta;
-                  let token = delta?.content || "";
+                  let token = extractGeminiTextFromResponse(json);
 
                   if (token) {
                     // Filter out <think> tags if present

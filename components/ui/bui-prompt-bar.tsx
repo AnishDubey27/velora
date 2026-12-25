@@ -141,7 +141,7 @@ export function BuiPromptBar({
       {/* Main Composer Box: rounded-2xl on mobile, rounded-full capsule pill on desktop */}
       <div
         className={cn(
-          "relative flex flex-col rounded-2xl md:rounded-full border bg-[#080D1A]/95 backdrop-blur-2xl shadow-2xl transition-all duration-200 overflow-hidden",
+          "relative flex flex-col rounded-2xl md:rounded-full border bg-[#080D1A]/95 backdrop-blur-2xl shadow-2xl transition-all duration-200 overflow-visible",
           isFocused
             ? "border-teal-500/50 shadow-[0_0_24px_rgba(0,212,255,0.25)]"
             : "border-white/15 hover:border-white/25"
@@ -173,12 +173,14 @@ export function BuiPromptBar({
         </div>
 
         {/* Bottom Toolbar: Attach Affordance, Model Selector Badge, Dictation & Send */}
-        <div className="flex items-center justify-between px-3.5 py-2 md:px-8 md:py-2.5 border-t border-white/5 bg-white/[0.015]">
+        <div className="flex items-center justify-between px-3.5 py-2 md:px-8 md:py-2.5 border-t border-white/5 bg-white/[0.015] rounded-b-2xl md:rounded-b-[48px]">
           {/* Left: Model Selector & Attach Affordance */}
           <div className="flex items-center gap-1.5 md:gap-2">
             <BuiModelSelector
               selectedModel={selectedModel}
               onSelectModel={onSelectModel}
+              placement="top"
+              align="left"
             />
 
             {/* Attach Affordance Button */}

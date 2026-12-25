@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { DEFAULT_MODEL, isAllowedNvidiaModel } from "@/lib/nvidia";
+import { DEEP_MODEL, DEFAULT_MODEL, isAllowedGeminiModel } from "@/lib/gemini";
 import { BuiLoadingState } from "@/components/ui/bui-loading-state";
 import { BuiThinkingState, REAL_PIPELINE_STEPS } from "@/components/ui/bui-thinking-state";
 import { BuiStreamingText } from "@/components/ui/bui-streaming-text";
@@ -354,7 +354,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
     if (typeof window !== "undefined") {
       try {
         const saved = localStorage.getItem("velora_chat_model_v1");
-        if (saved && isAllowedNvidiaModel(saved)) {
+        if (saved && isAllowedGeminiModel(saved)) {
           return saved;
         }
       } catch {}
@@ -368,7 +368,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
   const submittedPromptRef = useRef<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  const isDeep = selectedModel.includes("minimax");
+  const isDeep = selectedModel === DEEP_MODEL;
 
   // Persist selected model across reloads and navigation
   useEffect(() => {
@@ -730,7 +730,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
           </div>
           <div className="min-w-0 truncate">
             <h2 className="text-[14px] md:text-[15px] font-semibold text-white truncate">Velora AI</h2>
-            <p className="text-[10.5px] md:text-[11px] text-white/50 truncate">Powered by NVIDIA NIM & Tavily</p>
+            <p className="text-[10.5px] md:text-[11px] text-white/50 truncate">Powered by Google Gemini & Tavily</p>
           </div>
         </div>
         <div className="flex-1" />
@@ -813,19 +813,14 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
                 <div className="whitespace-pre-wrap break-words">{msg.content}</div>
               ) : !msg.content && isLoading && i === messages.length - 1 ? (
                 <div className="flex flex-col gap-2 py-1">
-                  {isDeep ? (
-                    <BuiLoadingState
-                      isDeep={true}
-                      label="Velora Deep Analyst is synthesizing market intelligence"
-                    />
-                  ) : (
-                    <div className="flex items-center gap-2.5 py-1.5 px-3 rounded-xl bg-white/[0.04] border border-white/10 w-fit">
-                      <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
-                      <span className="text-xs text-emerald-300 font-medium">
-                        Velora is generating instant analysis...
-                      </span>
-                    </div>
-                  )}
+                  <BuiLoadingState
+                    isDeep={isDeep}
+                    label={
+                      isDeep
+                        ? "Velora Deep Analyst is synthesizing market intelligence"
+                        : "Velora is generating instant analysis"
+                    }
+                  />
                 </div>
               ) : (
                 <div className="w-full space-y-2 min-w-0">
@@ -856,7 +851,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
       </div>
 
       {/* Composer Container: sits fully above mobile nav bar with clean clearance */}
-      <div className="flex-none p-2.5 pb-1.5 md:p-4 bg-gradient-to-t from-[#05080F] via-[#05080F] to-transparent">
+      <div className="relative z-20 flex-none p-2.5 pb-1.5 md:p-4 bg-gradient-to-t from-[#05080F] via-[#05080F] to-transparent">
         <BuiPromptBar
           value={input}
           onChange={setInput}

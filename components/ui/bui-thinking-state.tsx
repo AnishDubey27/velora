@@ -31,7 +31,7 @@ export const REAL_PIPELINE_STEPS: ThinkingStep[] = [
   { id: "1", label: "Reading portfolio context", detail: "Supabase DB", status: "done" },
   { id: "2", label: "Fetching live market data", detail: "Finnhub / Yahoo Finance", status: "done" },
   { id: "3", label: "Searching real-time news", detail: "Tavily Search API", status: "done" },
-  { id: "4", label: "Model completion", detail: "NVIDIA NIM", status: "done" },
+  { id: "4", label: "Model completion", detail: "Google Gemini", status: "done" },
 ];
 
 export function BuiThinkingState({

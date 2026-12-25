@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { ChevronDown, Check, Zap, Brain, Rocket, BarChart3, Microchip, Lightbulb, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DEEP_MODEL, DEFAULT_MODEL } from "@/lib/gemini";
 
 export type ModelOption = {
   id: string;
@@ -17,22 +18,22 @@ export type ModelOption = {
 
 export const MODEL_OPTIONS: ModelOption[] = [
   {
-    id: "nvidia/nemotron-3.5-bolt-e4b",
+    id: DEFAULT_MODEL,
     name: "Fast Mode",
-    badge: "⚡ Fast • 800ms",
+    badge: "⚡ Fast • Helium",
     badgeColor: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30",
     latency: "⚡ Fast",
-    description: "Instant market answers & quick reasoning. Automatic MiniMax fallback.",
+    description: "Instant market answers & quick reasoning with Gemini Helium. Automatic Flash-Lite fallback.",
     icon: Zap,
     isDefault: true,
   },
   {
-    id: "minimaxai/minimax-m3.1-flash",
+    id: DEEP_MODEL,
     name: "Deep Mode",
-    badge: "🧠 Deep • MiniMax",
+    badge: "🧠 Deep • Neon",
     badgeColor: "bg-cyan-500/20 text-cyan-400 border-cyan-500/30",
     latency: "🧠 Deep",
-    description: "MiniMax M3.1 deep-dive Wall Street analyst. Automatic Lightning fallback.",
+    description: "Gemini 4 Neon deep-dive Wall Street analyst. Automatic Flash-Lite fallback.",
     icon: Brain,
   },
 ];
@@ -41,9 +42,17 @@ type BuiModelSelectorProps = {
   selectedModel: string;
   onSelectModel: (modelId: string) => void;
   className?: string;
+  placement?: "bottom" | "top";
+  align?: "right" | "left";
 };
 
-export function BuiModelSelector({ selectedModel, onSelectModel, className }: BuiModelSelectorProps) {
+export function BuiModelSelector({
+  selectedModel,
+  onSelectModel,
+  className,
+  placement = "bottom",
+  align = "right",
+}: BuiModelSelectorProps) {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -82,11 +91,17 @@ export function BuiModelSelector({ selectedModel, onSelectModel, className }: Bu
 
       {/* Popover Dropdown */}
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-72 md:w-80 rounded-2xl border border-white/15 bg-[#0B1222]/95 p-2 shadow-2xl shadow-black/90 backdrop-blur-2xl z-50 animate-fade-in">
+        <div
+          className={cn(
+            "absolute w-72 max-w-[calc(100vw-2rem)] md:w-80 rounded-2xl border border-white/15 bg-[#0B1222]/95 p-2 shadow-2xl shadow-black/90 backdrop-blur-2xl z-50 animate-fade-in",
+            placement === "top" ? "bottom-full mb-2" : "top-full mt-2",
+            align === "left" ? "left-0" : "right-0"
+          )}
+        >
           <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-bold text-teal-300 uppercase tracking-wider">
               <Sparkles size={13} className="text-vel-teal" />
-              <span>NVIDIA NIM Engine</span>
+              <span>Google Gemini Engine</span>
             </div>
             <span className="text-[10px] text-white/40 font-mono">3 Models Available</span>
           </div>

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
  * Velora AI Layer Regression Test Suite
  * 
  * Verifies:
- * 1. MiniMax request payload includes chat_template_kwargs: { enable_thinking: false }
+ * 1. Gemini payload explicitly sets thinkingLevel (minimal / low / high) per role and extracts systemInstruction
  * 2. Date formatting parses ISO/GMT strings to clean human readable dates (e.g. "Nov 16, 2026") and rejects "— Recent"
  * 3. Trade Setup block is omitted when price target is missing/unavailable (never outputs "N/A" or inverted percentages)
  * 4. Trade Setup block is correctly formatted when target > currentPrice
@@ -52,23 +52,47 @@ assert.equal(setup2, null, "Trade setup MUST be omitted when target is null");
 const setup3 = generateTradeSetupBlock(390.22, 365.00, 359.00);
 assert.equal(setup3, null, "Trade setup MUST be omitted when target <= entry to prevent inverted percentages");
 
-// Test 5: MiniMax thinking parameter check
-function prepareNvidiaPayload(model, messages) {
-  const isNemotron = model.includes("nemotron");
-  const isMiniMax = model.includes("minimax");
+// Test 5: Gemini thinkingLevel & systemInstruction payload check
+function prepareGeminiPayload(model, messages) {
+  const systemParts = messages
+    .filter((m) => m.role === "system" && m.content)
+    .map((m) => m.content);
+  const contents = messages
+    .filter((m) => m.role !== "system" && m.content)
+    .map((m) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: [{ text: m.content }],
+    }));
+
+  const thinkingLevelByModel = {
+    "gemini-3.5-flash-lite": "minimal",
+    "gemini-helium": "low",
+    "gemini-4-neon": "high",
+  };
+  const generationConfig = {};
+  if (thinkingLevelByModel[model]) {
+    generationConfig.thinkingConfig = { thinkingLevel: thinkingLevelByModel[model] };
+  }
+
   return {
-    model,
-    messages,
-    stream: true,
-    ...(isNemotron || isMiniMax ? { chat_template_kwargs: { enable_thinking: false } } : {})
+    ...(systemParts.length > 0 ? { systemInstruction: { parts: [{ text: systemParts.join("\n\n") }] } } : {}),
+    contents,
+    generationConfig,
   };
 }
 
-const payloadMiniMax = prepareNvidiaPayload("minimaxai/minimax-m3.1-flash", [{ role: "user", content: "Hi" }]);
-assert.deepEqual(payloadMiniMax.chat_template_kwargs, { enable_thinking: false }, "MiniMax must have enable_thinking: false");
+const payloadGuestLite = prepareGeminiPayload("gemini-3.5-flash-lite", [{ role: "user", content: "Hi" }]);
+assert.deepEqual(payloadGuestLite.generationConfig.thinkingConfig, { thinkingLevel: "minimal" }, "Guest Flash-Lite must use minimal thinkingLevel");
 
-const payloadNemotron = prepareNvidiaPayload("nvidia/nemotron-3.5-bolt-e4b", [{ role: "user", content: "Hi" }]);
-assert.deepEqual(payloadNemotron.chat_template_kwargs, { enable_thinking: false }, "Nemotron must have enable_thinking: false");
+const payloadFast = prepareGeminiPayload("gemini-helium", [
+  { role: "system", content: "You are Velora." },
+  { role: "user", content: "Hi" },
+]);
+assert.deepEqual(payloadFast.generationConfig.thinkingConfig, { thinkingLevel: "low" }, "Fast Helium must explicitly set low thinkingLevel");
+assert.equal(payloadFast.systemInstruction.parts[0].text, "You are Velora.");
+
+const payloadDeep = prepareGeminiPayload("gemini-4-neon", [{ role: "user", content: "Hi" }]);
+assert.deepEqual(payloadDeep.generationConfig.thinkingConfig, { thinkingLevel: "high" }, "Deep Neon must set high thinkingLevel");
 
 // Test 6: Multi-ticker portfolio grounding (NVDA not held, TSLA held)
 function generateMultiTickerGrounding(detectedTickers, userHoldings) {

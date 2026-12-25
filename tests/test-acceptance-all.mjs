@@ -1,6 +1,6 @@
 import { queryVeloraAI } from "./run-live-acceptance.mjs";
 
-const DEEP_MODEL = "minimaxai/minimax-m3.1-flash";
+const DEEP_MODEL = "gemini-4-neon";
 
 const testPortfolioHoldings = [
   { symbol: "TSLA", shares: 0.08, purchase_price: 240.00 }, // Winner (+37.89%)
