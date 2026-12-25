@@ -865,7 +865,7 @@ CRITICAL RULES FOR PROSE NARRATIVE & DERIVED STATISTICS:
 1. The Total Portfolio Market Value is EXACTLY $${livePortfolioValue.toFixed(2)}. NEVER cite any other total (do NOT hallucinate $13,370 or any other unverified number).
 2. The Total Portfolio Cost Basis is EXACTLY $${totalCostBasis.toFixed(2)}.
 3. CANONICAL PORTFOLIO HOLDINGS TABLE MANDATE (FOR PORTFOLIO HEALTH CHECKS & REVIEWS):
-   - When answering portfolio health checks, asset allocations, or general portfolio reviews, Section 3 ("## 3. Quantitative Ratios & Valuation (use Markdown tables)") MUST output the OFFICIAL CANONICAL PORTFOLIO HOLDINGS TABLE above VERBATIM, row-for-row.
+   - When answering portfolio health checks, asset allocations, or general portfolio reviews, Section 3 ("## 3. Quantitative Ratios & Valuation" (render the table below as a Markdown table; do not add parenthetical instructions to the heading)) MUST output the OFFICIAL CANONICAL PORTFOLIO HOLDINGS TABLE above VERBATIM, row-for-row.
    - Column 2 is ALWAYS Market Value (sums to the headline total $${livePortfolioValue.toFixed(2)}).
    - Column 3 is ALWAYS Total Cost Basis for the whole position (sums to total cost basis $${totalCostBasis.toFixed(2)}). It is NOT a per-share price! NEVER print cost basis as market value and NEVER attach "/share" to Column 3 figures.
    - NEVER recompute, alter, swap, or shift numbers between rows. Each holding (e.g. META, AMD, BABA, CRSP, IONQ, NRGV, TSLA) MUST strictly use its own exact values from this table.
@@ -1384,7 +1384,7 @@ Be direct, professional, concise, and structured. Always use standard Markdown h
 When asked for trade ideas, stock breakdowns, or market analysis, format your output into clear sections using Markdown H2 (##):
 ## 1. Executive Takeaway
 ## 2. Catalyst & Fundamental Drivers
-## 3. Quantitative Ratios & Valuation (use Markdown tables)
+## 3. Quantitative Ratios & Valuation
 ## 4. Technical Setup & Trade Plan
 ## 5. Downside Risks & Portfolio Impact
 
@@ -1469,7 +1469,7 @@ IMPORTANT COMPLIANCE NOTICE: Velora provides market intelligence and quantitativ
       messages.push({
         role: "system",
         content: `${guestSampleBanner}CRITICAL MANDATE FOR THIS PORTFOLIO HEALTH CHECK ANSWER:
-1. In Section 3 ("## 3. Quantitative Ratios & Valuation (use Markdown tables)"), you MUST render the following exact Markdown table verbatim, row-for-row:
+1. In Section 3 ("## 3. Quantitative Ratios & Valuation" (render the table below as a Markdown table; do not add parenthetical instructions to the heading)), you MUST render the following exact Markdown table verbatim, row-for-row:
 ${canonicalHoldingsTable}
 
 2. Headline Market Value is $${userTotalPortfolioValue.toFixed(2)} (the sum of Column 2). Total Cost Basis is $${userTotalCostBasis.toFixed(2)} (the sum of Column 3).
@@ -1482,7 +1482,7 @@ ${canonicalHoldingsTable}
         role: "system",
         content: `${guestSampleBanner}CRITICAL MANDATE FOR PARTIAL-QUOTE PORTFOLIO HEALTH CHECK:
 1. Live quotes succeeded for only some holdings; live quotes were UNAVAILABLE for: ${unquotedPortfolioSymbols.join(", ")}.
-2. In Section 3 ("## 3. Quantitative Ratios & Valuation (use Markdown tables)"), render ONLY the live-quoted holdings table verbatim:
+2. In Section 3 ("## 3. Quantitative Ratios & Valuation" (render the table below as a Markdown table; do not add parenthetical instructions to the heading)), render ONLY the live-quoted holdings table verbatim:
 ${canonicalHoldingsTable}
 
 3. State explicitly that live prices were unavailable for ${unquotedPortfolioSymbols.join(", ")} (cost basis only, returns not computed) and do NOT represent the quoted subtotal ($${userTotalPortfolioValue.toFixed(2)}) as the full portfolio market value. Total Cost Basis across all positions is $${userTotalCostBasis.toFixed(2)}.
@@ -1494,7 +1494,7 @@ ${canonicalHoldingsTable}
         role: "system",
         content: `${guestSampleBanner}CRITICAL MANDATE FOR PORTFOLIO QUERY WHEN LIVE PRICES ARE UNAVAILABLE:
 1. You MUST state explicitly: "Live prices unavailable — cost basis only, returns not computed."
-2. In Section 3 ("## 3. Quantitative Ratios & Valuation (use Markdown tables)"), render ONLY the cost-basis-only table verbatim:
+2. In Section 3 ("## 3. Quantitative Ratios & Valuation" (render the table below as a Markdown table; do not add parenthetical instructions to the heading)), render ONLY the cost-basis-only table verbatim:
 ${costBasisOnlyTable}
 
 3. Total Portfolio Cost Basis is $${userTotalCostBasis.toFixed(2)}. Do NOT compute or invent market values, unrealized P&L, return percentages, portfolio weights, or WINNER/UNDERPERFORMER labels.
@@ -1559,7 +1559,7 @@ The user is signed in and requesting a portfolio health check or portfolio revie
 
       const guardConfig =
         attemptModel === DEEP_MODEL
-          ? { inactivityMs: 30000, capMs: 90000 }
+          ? { inactivityMs: 45000, capMs: 100000 }
           : attemptModel === DEFAULT_MODEL
             ? { inactivityMs: 20000, capMs: 45000 }
             : { inactivityMs: 15000, capMs: 25000 };
@@ -1791,12 +1791,13 @@ The user is signed in and requesting a portfolio health check or portfolio revie
           }
         };
 
+        const watchdogMs = activeModel === DEEP_MODEL ? 30000 : 15000;
         const armWatchdog = () => {
           cancelWatchdog();
           watchdogTimer = setTimeout(() => {
-            console.warn(`[Stream Watchdog] 10s idle token timeout on ${activeModel}`);
+            console.warn(`[Stream Watchdog] ${watchdogMs / 1000}s idle token timeout on ${activeModel}`);
             finalizeCleanly("watchdog_idle_timeout");
-          }, 10000);
+          }, watchdogMs);
         };
 
         // Enqueue prebuffered tokens

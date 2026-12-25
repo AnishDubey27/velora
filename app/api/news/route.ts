@@ -21,12 +21,25 @@ function isProbablyEnglish(text: string) {
   return latinLetters.length / letters.length >= 0.8;
 }
 
-const FINANCE_RELEVANCE =
-  /\b(stock|stocks|market|markets|shares|share|earnings|revenue|profit|profits|investor|investors|trading|trader|index|indices|nasdaq|dow jones|s&p|nifty|sensex|fed|federal reserve|inflation|interest rate|economy|economic|gdp|bank|banking|oil|gold|bond|bonds|yield|ipo|dividend|buyback|merger|acquisition|quarterly|fiscal|wall street|bull|bear|rally|selloff|portfolio|equity|equities)\b/i;
+const FINANCE_TITLE =
+  /\b(stock|stocks|shares|share price|earnings|revenue|profit|profits|investor|investors|trading|nasdaq|dow jones|s&p|nifty|sensex|federal reserve|inflation|interest rate|gdp|ipo|dividend|buyback|merger|acquisition|quarterly|wall street|rally|selloff|equity|equities|beats|misses|estimates|guidance|upgrade|downgrade|price target|analyst|bond|bonds|yield|oil prices|gold prices|market cap|futures|options)\b/i;
 
-function isFinanceRelevant(title: unknown, summary: unknown): boolean {
-  const text = [title, summary].filter((v) => typeof v === "string").join(" ");
-  return FINANCE_RELEVANCE.test(text);
+// Calendar/schedule pages, market-research press releases and general-news
+// junk that keyword matching alone lets through.
+const JUNK_TITLE =
+  /(holidays? (list|2025|2026)|opening,? closing time|what'?s (open|closed)|market (outlook|forecast|size|report) 20\d\d|printable .*calendar|federal holiday)/i;
+const JUNK_DOMAINS =
+  /(^|\.)(espn\.com|globenewswire\.com|prnewswire\.com|businesswire\.com|accesswire\.com|einnews\.com)$/i;
+
+function isFinanceRelevant(title: unknown, _summary: unknown, url?: unknown): boolean {
+  if (typeof title !== "string" || !FINANCE_TITLE.test(title)) return false;
+  if (JUNK_TITLE.test(title)) return false;
+  if (typeof url === "string") {
+    try {
+      if (JUNK_DOMAINS.test(new URL(url).hostname)) return false;
+    } catch {}
+  }
+  return true;
 }
 
 function stripHtml(html: unknown): string {
@@ -143,9 +156,9 @@ export async function GET(request: Request) {
         });
 
         const relevant = tavilyData.results.filter((item) =>
-          isFinanceRelevant(item.title, item.content)
+          isFinanceRelevant(item.title, item.content, item.url)
         );
-        if (relevant.length > 0) {
+        if (relevant.length >= 3) {
           const normalized = relevant.map((item) => ({
             title: stripHtml(item.title),
             summary: stripHtml(item.content || ""),
@@ -180,10 +193,10 @@ export async function GET(request: Request) {
         if (res.ok) {
           const data = await res.json();
           const results = (Array.isArray(data?.results) ? data.results : []).filter(
-            (item: any) => isFinanceRelevant(item?.title, item?.description)
+            (item: any) => isFinanceRelevant(item?.title, item?.description, item?.url)
           );
 
-          if (results.length > 0) {
+          if (results.length >= 3) {
             const normalized = results.map((item: any) => ({
               title: stripHtml(item.title),
               summary: stripHtml(item.description || ""),

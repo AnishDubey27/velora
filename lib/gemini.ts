@@ -199,7 +199,11 @@ export function buildGeminiRequestBody({
         ? GEMINI_MODEL_THINKING_LEVELS[model]
         : undefined;
   if (thinkingLevel) {
-    generationConfig.thinkingConfig = { thinkingLevel };
+    // includeThoughts streams thought parts during reasoning; without it,
+    // high-thinking models emit nothing until thinking completes and trip
+    // the first-token guard. Thought parts are filtered from visible output
+    // by extractGeminiTextFromResponse.
+    generationConfig.thinkingConfig = { thinkingLevel, includeThoughts: true };
   }
 
   return {
