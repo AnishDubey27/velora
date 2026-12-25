@@ -16,7 +16,16 @@ const MARKET_HOLIDAYS: Record<MarketCode, Set<string>> = {
     "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31",
     "2027-06-18", "2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24",
   ]),
-  IN: new Set(),
+  // NSE equity segment holidays (circular NSE/CMTR/71775 + amendment
+  // NSE/CMTR/72260 for 2026). 2027 list not yet published by NSE — only
+  // fixed-date weekday holidays included; extend when the circular lands.
+  IN: new Set([
+    "2026-01-15", "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
+    "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28", "2026-06-26",
+    "2026-09-14", "2026-10-02", "2026-10-20", "2026-11-10", "2026-11-24",
+    "2026-12-25",
+    "2027-01-26", "2027-04-14",
+  ]),
 };
 
 const MARKET_TIME_ZONES: Record<MarketCode, string> = {
@@ -24,11 +33,12 @@ const MARKET_TIME_ZONES: Record<MarketCode, string> = {
   IN: "Asia/Kolkata",
 };
 
-export type SessionPhase = 
+export type SessionPhase =
   | "PRE_MARKET"
   | "REGULAR_HOURS"
   | "POST_CLOSE"
-  | "WEEKEND_CLOSED";
+  | "WEEKEND_CLOSED"
+  | "HOLIDAY_CLOSED";
 
 export type FreshnessStatus = "FRESH" | "STALE" | "UNVERIFIED";
 
@@ -45,6 +55,9 @@ export interface MarketSessionInfo {
   dayOfWeek: string;    // Mon, Tue, ...
   isOpen: boolean;
   phase: SessionPhase;
+  /** Human-readable phase for prompts/UI — never expose the raw phase enum. */
+  phaseLabel: string;
+  isHoliday: boolean;
   latestCompletedSessionDate: string; // YYYY-MM-DD
   latestCompletedSessionWeekday: string; // Monday, Tuesday, ...
   latestCompletedSessionLabel: string; // e.g. "Monday, Nov 16, 2026 Close" or "Friday, Nov 13, 2026 Close"
@@ -154,6 +167,26 @@ export function getPreviousTradingDay(date: Date, market?: MarketCode): Date {
   } while (true);
 }
 
+// Helper: next trading day strictly after the given date (weekend + holiday aware)
+export function getNextTradingDay(date: Date, market?: MarketCode): Date {
+  const d = new Date(date);
+  do {
+    d.setUTCDate(d.getUTCDate() + 1);
+    const day = d.getUTCDay();
+    const isWeekend = day === 0 || day === 6;
+    const isHoliday = market !== undefined && isMarketHoliday(market, formatDateInTimeZone(d, MARKET_TIME_ZONES[market]));
+    if (!isWeekend && !isHoliday) return d;
+  } while (true);
+}
+
+const PHASE_LABELS: Record<SessionPhase, string> = {
+  PRE_MARKET: "Pre-market (not yet open today)",
+  REGULAR_HOURS: "Open — regular session in progress",
+  POST_CLOSE: "Closed for the day",
+  WEEKEND_CLOSED: "Closed — weekend",
+  HOLIDAY_CLOSED: "Closed — market holiday",
+};
+
 // Compute market session details for US or India at any given moment
 export function getMarketSessionStatus(market: MarketCode, now: Date = new Date()): MarketSessionInfo {
   const timeZone = MARKET_TIME_ZONES[market];
@@ -189,17 +222,28 @@ export function getMarketSessionStatus(market: MarketCode, now: Date = new Date(
   let latestCompletedSessionLabel: string;
   let nextSessionOpensLabel: string;
 
+  const openTimeLabel = market === "IN" ? "09:15 IST" : "09:30 EST (20:00 IST)";
+  // Label for the next session open, derived from the actual next trading day
+  // (handles Friday holidays, long weekends, etc. — never guess "tomorrow"/"Monday").
+  const nextOpenLabel = () => {
+    const next = getNextTradingDay(new Date(localDateStr + "T12:00:00Z"), market);
+    const nextStr = formatDateInTimeZone(next, timeZone);
+    const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "UTC" }).format(
+      new Date(nextStr + "T12:00:00Z")
+    );
+    const [, m, d] = nextStr.split("-");
+    return `${weekday} ${m}/${d} at ${openTimeLabel}`;
+  };
+
   if (isWeekend || isHoliday) {
-    phase = "WEEKEND_CLOSED";
+    phase = isHoliday ? "HOLIDAY_CLOSED" : "WEEKEND_CLOSED";
     const prevTradeDate = getPreviousTradingDay(now, market);
     const prevParts = Object.fromEntries(formatter.formatToParts(prevTradeDate).map((p) => [p.type, p.value]));
     latestCompletedSessionDate = `${prevParts.year}-${prevParts.month}-${prevParts.day}`;
     const sessionDateObj = new Date(latestCompletedSessionDate + "T12:00:00Z");
     const prevWeekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "UTC" }).format(sessionDateObj);
     latestCompletedSessionLabel = `${prevWeekday}'s close (${prevParts.month}/${prevParts.day}/${prevParts.year})`;
-    nextSessionOpensLabel = isHoliday
-      ? `tomorrow at ${market === "IN" ? "09:15 IST" : "09:30 EST (20:00 IST)"}`
-      : `Monday at ${market === "IN" ? "09:15 IST" : "09:30 EST (20:00 IST)"}`;
+    nextSessionOpensLabel = nextOpenLabel();
   } else if (timeMins < openMins) {
     phase = "PRE_MARKET";
     const prevTradeDate = getPreviousTradingDay(now, market);
@@ -225,10 +269,7 @@ export function getMarketSessionStatus(market: MarketCode, now: Date = new Date(
     const sessionDateObj = new Date(latestCompletedSessionDate + "T12:00:00Z");
     const sessionWeekday = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "UTC" }).format(sessionDateObj);
     latestCompletedSessionLabel = `${sessionWeekday}'s close (${parts.month}/${parts.day}/${parts.year})`;
-    const isFriday = dayOfWeek === "Fri";
-    nextSessionOpensLabel = isFriday
-      ? `Monday at ${market === "IN" ? "09:15 IST" : "09:30 EST (20:00 IST)"}`
-      : `tomorrow at ${market === "IN" ? "09:15 IST" : "09:30 EST (20:00 IST)"}`;
+    nextSessionOpensLabel = nextOpenLabel();
   }
 
   const sessionDateObj = new Date(latestCompletedSessionDate + "T12:00:00Z");
@@ -245,6 +286,8 @@ export function getMarketSessionStatus(market: MarketCode, now: Date = new Date(
     dayOfWeek,
     isOpen,
     phase,
+    phaseLabel: PHASE_LABELS[phase],
+    isHoliday,
     latestCompletedSessionDate,
     latestCompletedSessionWeekday,
     latestCompletedSessionLabel,

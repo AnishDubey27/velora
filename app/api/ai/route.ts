@@ -11,6 +11,7 @@ import { getDemoHoldingRows } from "@/lib/demo-portfolio";
 import {
   buildGeminiRequestBody,
   DEEP_MODEL,
+  DEFAULT_MODEL,
   extractGeminiFinishReason,
   extractGeminiTextFromResponse,
   GEMINI_MODEL_MAX_TOKENS,
@@ -186,7 +187,7 @@ const MAX_TOKENS = 4096;
 const USER_RATE_LIMIT = { limit: 20, windowMs: 60_000 };
 const IP_RATE_LIMIT = { limit: 30, windowMs: 60_000 };
 const GUEST_FAST_MODEL = GUEST_MODEL;
-const GUEST_MAX_TOKENS = 1024;
+const GUEST_MAX_TOKENS = 2048;
 const GUEST_WINDOW_MAX_REQUESTS = 10;
 const GUEST_WINDOW_MS = 60_000;
 const GUEST_LIFETIME_MAX_REQUESTS = 30;
@@ -1187,6 +1188,11 @@ CRITICAL RULE: State honestly and consistently: "Velora's verified historical da
   Today is ${session.dayOfWeek}, ${session.localDateStr}. The Indian market has CLOSED for the day (trading concluded at 15:30 IST).
   Therefore, today's session (${quote.dataDateStr}) IS the official completed session.
   You MUST cite the final closing level of ${quote.price.toLocaleString("en-US", { minimumFractionDigits: 2 })} (${quote.changePercent >= 0 ? "+" : ""}${quote.changePercent.toFixed(2)}%, a move of ${quote.change >= 0 ? "+" : ""}${quote.change.toFixed(2)} from previous session close of ${quote.previousClose.toLocaleString("en-US", { minimumFractionDigits: 2 })} on ${quote.previousCloseDateStr}) as today's close.`;
+              } else if (session.phase === "HOLIDAY_CLOSED" || session.phase === "WEEKEND_CLOSED") {
+                sessionGuidance = `• MARKET CLOSED NOTICE:
+  Today is ${session.dayOfWeek}, ${session.localDateStr}. The ${quote.market === "IN" ? "Indian" : "US"} market is ${session.isHoliday ? "closed for a market holiday" : "closed for the weekend"} — there is NO trading session today and no "today's close" exists.
+  The latest completed session was ${session.latestCompletedSessionWeekday}'s close (${session.latestCompletedSessionLabel}). The next session opens ${session.nextSessionOpensLabel}.
+  You MUST describe the closure accurately (${session.isHoliday ? "market holiday" : "weekend"} — never call a holiday a weekend or vice versa), cite the ${quote.name} level of ${quote.price.toLocaleString("en-US", { minimumFractionDigits: 2 })} (${quote.changePercent >= 0 ? "+" : ""}${quote.changePercent.toFixed(2)}%) as the ${session.latestCompletedSessionWeekday} close, and never present it as live or as today's move.`;
               }
 
               verifiedIndexBlocks.push(`======================================================================
@@ -1194,7 +1200,7 @@ OFFICIAL VERIFIED INDEX DATA (Source of Truth - Velora Market Data Engine)
 Index: ${quote.name} (${quote.symbol})
 Market: ${quote.market === "IN" ? "India (NSE / BSE)" : "United States (NYSE / NASDAQ)"}
 Current Market Time: ${session.localTimeStr}
-Session Phase: ${session.phase} (Market is ${session.isOpen ? "OPEN" : "CLOSED"})
+Market Status: ${session.phaseLabel} (Market is ${session.isOpen ? "OPEN" : "CLOSED"}; next session opens ${session.nextSessionOpensLabel})
 Latest Completed Session: ${session.latestCompletedSessionLabel}
 Data Vintage Date: ${quote.dataDateStr}
 Data Timestamp: ${quote.dataTimestamp.toISOString()}
@@ -1239,11 +1245,11 @@ OFFICIAL TEMPORAL CALENDAR & SESSION GROUNDING (Source of Truth - Velora Engine)
 • Current Wall-Clock Date: ${sessionIN.dayOfWeek}, ${sessionIN.localDateStr}
 • Indian Market (NSE / BSE):
   - Current Local Time: ${sessionIN.localTimeStr}
-  - Market Status: ${sessionIN.phase === "POST_CLOSE" ? "Closed for the day (trading ended at 15:30 IST)" : sessionIN.phase === "REGULAR_HOURS" ? "Open (Trading session in progress)" : "Pre-Market (Opens 09:15 IST)"}
+  - Market Status: ${sessionIN.phaseLabel} (next session opens ${sessionIN.nextSessionOpensLabel})
   - Latest Completed Session: ${sessionIN.latestCompletedSessionLabel} (${niftyQuote ? `Nifty 50 close: ${niftyQuote.price.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "session complete"})
 • US Market (NYSE / NASDAQ):
   - Current Local Time: ${sessionUS.localTimeStr}
-  - Market Status: ${sessionUS.phase === "POST_CLOSE" ? "Closed for the day (trading ended at 16:00 EST)" : sessionUS.phase === "REGULAR_HOURS" ? "Open (Trading session in progress)" : `Pre-Market (Opens ${sessionUS.nextSessionOpensLabel})`}
+  - Market Status: ${sessionUS.phaseLabel} (next session opens ${sessionUS.nextSessionOpensLabel})
   - Latest Completed Session: ${sessionUS.latestCompletedSessionLabel} (${sp500Quote ? `S&P 500 close: ${sp500Quote.price.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "Friday close"})
 
 CRITICAL TEMPORAL MANDATE:
@@ -1541,17 +1547,43 @@ The user is signed in and requesting a portfolio health check or portfolio revie
     // ── First-Visible-Token Guard Loop ─────────────────────────────
     // For each model in the fallback chain:
     // 1. Send request with structured Gemini config & thought filtering
-    // 2. Wait up to 15s for the first VISIBLE content token
-    // 3. If model stalls or returns an error, abort and switch to fallback
+    // 2. Wait for the first VISIBLE content token. Thinking models stream
+    //    thought parts before visible text, so the guard is inactivity-based:
+    //    any streamed chunk (thought or visible) resets the inactivity timer,
+    //    with a per-tier absolute cap so a model cannot think forever.
+    // 3. If the model stalls or errors, abort and switch to fallback.
     for (const attemptModel of modelsToTry) {
       console.log(`[AI Routing] Initiating attempt with ${attemptModel} (Mode: ${isDeepMode ? 'Deep' : 'Fast'})`);
       const modelAttemptStart = Date.now();
       const firstTokenCtrl = new AbortController();
 
-      const firstTokenTimer = setTimeout(() => {
-        console.warn(`[First-Token Guard] 15s elapsed without visible content token from ${attemptModel}. Aborting to fallback.`);
-        firstTokenCtrl.abort(new Error("First visible content token timeout (15s)"));
-      }, 15000);
+      const guardConfig =
+        attemptModel === DEEP_MODEL
+          ? { inactivityMs: 30000, capMs: 90000 }
+          : attemptModel === DEFAULT_MODEL
+            ? { inactivityMs: 20000, capMs: 45000 }
+            : { inactivityMs: 15000, capMs: 25000 };
+
+      let firstTokenTimer: NodeJS.Timeout | null = null;
+      const clearGuard = () => {
+        if (firstTokenTimer) {
+          clearTimeout(firstTokenTimer);
+          firstTokenTimer = null;
+        }
+      };
+      const armGuard = () => {
+        clearGuard();
+        const elapsed = Date.now() - modelAttemptStart;
+        const wait = Math.min(guardConfig.inactivityMs, Math.max(guardConfig.capMs - elapsed, 0));
+        firstTokenTimer = setTimeout(() => {
+          console.warn(
+            `[First-Token Guard] No visible content token from ${attemptModel} within guard window ` +
+            `(inactivity ${guardConfig.inactivityMs}ms, cap ${guardConfig.capMs}ms, elapsed ${Date.now() - modelAttemptStart}ms). Aborting to fallback.`
+          );
+          firstTokenCtrl.abort(new Error("First visible content token timeout"));
+        }, wait);
+      };
+      armGuard();
 
       try {
         const attemptMaxTokens = isGuest
@@ -1575,7 +1607,7 @@ The user is signed in and requesting a portfolio health check or portfolio revie
         });
 
         if (!res.ok || !res.body) {
-          clearTimeout(firstTokenTimer);
+          clearGuard();
           const errText = await res.text().catch((textErr) => {
             console.error(`[/api/ai] Failed to read Gemini error body for ${attemptModel}:`, textErr);
             return "";
@@ -1596,6 +1628,9 @@ The user is signed in and requesting a portfolio health check or portfolio revie
         while (!foundFirstVisibleToken) {
           const { done, value } = await reader.read();
           if (done) break;
+          // Any streamed chunk (including thought parts) proves the model is
+          // alive and reasoning — reset the inactivity guard.
+          armGuard();
 
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split("\n");
@@ -1636,7 +1671,7 @@ The user is signed in and requesting a portfolio health check or portfolio revie
           }
         }
 
-        clearTimeout(firstTokenTimer);
+        clearGuard();
 
         if (!foundFirstVisibleToken) {
           console.warn(`[First-Token Guard] Model ${attemptModel} completed without emitting visible content tokens! Falling back.`);
@@ -1655,7 +1690,7 @@ The user is signed in and requesting a portfolio health check or portfolio revie
         initialBuffer = buffer;
         break;
       } catch (err: any) {
-        clearTimeout(firstTokenTimer);
+        clearGuard();
         console.warn(`Attempt with ${attemptModel} failed: ${err.message || err}`);
         lastError = err.message || "Model timeout";
       }
@@ -1691,7 +1726,7 @@ The user is signed in and requesting a portfolio health check or portfolio revie
     if (!selectedReader) {
       console.error(`All models in hierarchy failed to yield content tokens. Last error: ${lastError}`);
       return NextResponse.json(
-        { error: `AI service temporarily unavailable (${lastError}). Please try again or switch to Fast mode.` },
+        { error: "AI service temporarily unavailable. Please try again in a moment." },
         { status: 502 }
       );
     }
@@ -1739,7 +1774,7 @@ The user is signed in and requesting a portfolio health check or portfolio revie
               controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: finalNote })}\n\n`));
             } else {
               // Never emit an empty answer
-              const fallbackMsg = "Velora AI was unable to generate a complete response for this query. Please try again or switch to Fast mode for an instant response.";
+              const fallbackMsg = "Velora AI was unable to generate a complete response for this query. Please try again.";
               controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: fallbackMsg })}\n\n`));
             }
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
@@ -1865,7 +1900,7 @@ The user is signed in and requesting a portfolio health check or portfolio revie
             console.log(`[AI Instrumentation] Model: ${activeModel} | Emitted: ${tokensEmitted} tokens | TTFT: ${firstTokenTime}ms | Duration: ${Date.now() - requestStartTime}ms | FinishReason: ${finishReason}`);
             
             if (tokensEmitted === 0) {
-              const fallbackMsg = "Velora AI was unable to generate a complete response for this query. Please try again or switch to Fast mode for an instant response.";
+              const fallbackMsg = "Velora AI was unable to generate a complete response for this query. Please try again.";
               controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: fallbackMsg })}\n\n`));
             }
             

@@ -23,7 +23,7 @@ export const MODEL_OPTIONS: ModelOption[] = [
     badge: "⚡ Fast • Helium",
     badgeColor: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30",
     latency: "⚡ Fast",
-    description: "Instant market answers & quick reasoning with Gemini Helium. Automatic Flash-Lite fallback.",
+    description: "Fast market answers & quick reasoning with Gemini Helium. Automatic Flash-Lite fallback.",
     icon: Zap,
     isDefault: true,
   },
@@ -44,6 +44,8 @@ type BuiModelSelectorProps = {
   className?: string;
   placement?: "bottom" | "top";
   align?: "right" | "left";
+  /** Guests are server-locked to Flash-Lite; show a locked badge, no Deep option. */
+  isGuest?: boolean;
 };
 
 export function BuiModelSelector({
@@ -52,6 +54,7 @@ export function BuiModelSelector({
   className,
   placement = "bottom",
   align = "right",
+  isGuest = false,
 }: BuiModelSelectorProps) {
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -68,6 +71,26 @@ export function BuiModelSelector({
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
+
+  if (isGuest) {
+    return (
+      <div
+        className={cn(
+          "flex items-center gap-1.5 md:gap-2 px-2.5 md:px-3 py-1 md:py-1.5 rounded-xl bg-white/[0.05] border border-white/10 shadow-lg backdrop-blur-md",
+          className
+        )}
+        title="Guest mode uses Gemini Flash-Lite. Sign up to unlock Fast (Helium) and Deep (Neon)."
+      >
+        <div className="h-5 w-5 rounded-md bg-vel-teal/20 flex items-center justify-center border border-vel-teal/30 shrink-0">
+          <Zap size={12} className="text-vel-teal" />
+        </div>
+        <span className="text-xs font-semibold text-white whitespace-nowrap">Guest Mode</span>
+        <span className="hidden sm:inline-block text-[10px] font-mono text-cyan-300 bg-cyan-500/10 border border-cyan-500/20 px-1.5 py-0.5 rounded-full whitespace-nowrap">
+          Flash-Lite
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div ref={containerRef} className={cn("relative inline-block text-left", className)}>
@@ -101,9 +124,9 @@ export function BuiModelSelector({
           <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-xs font-bold text-teal-300 uppercase tracking-wider">
               <Sparkles size={13} className="text-vel-teal" />
-              <span>Google Gemini Engine</span>
+              <span className="whitespace-nowrap">Google Gemini Engine</span>
             </div>
-            <span className="text-[10px] text-white/40 font-mono">3 Models Available</span>
+            <span className="text-[10px] text-white/40 font-mono whitespace-nowrap">{MODEL_OPTIONS.length} Models Available</span>
           </div>
 
           <div className="mt-1 space-y-1 max-h-72 overflow-y-auto app-scroll">

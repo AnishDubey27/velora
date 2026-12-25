@@ -565,8 +565,10 @@ export function PortfolioScreen({
     const annualizedVolatility = dailyMove * Math.sqrt(252);
     const dayPct = portfolioStats.dayChangePercent ?? 0;
     const allTimePct = portfolioStats.allTimePercent ?? 0;
-    const annualizedReturn = dayPct * 252;
-    const sharpeRatio = annualizedVolatility > 0 ? annualizedReturn / annualizedVolatility : 0;
+    // NOTE: Sharpe/Sortino need a daily return history, which Velora does not
+    // store yet. Annualizing a single day's move produced absurd ratios
+    // (e.g. 15.86), so we surface Concentration (a real, computable figure)
+    // instead of fabricating risk-adjusted returns.
 
     const betaEstimate =
       typeof sp500ChangePercent === "number" &&
@@ -593,9 +595,9 @@ export function PortfolioScreen({
           percent: clampNumber((annualizedVolatility / 60) * 100, 0, 100),
         },
         {
-          label: "Sharpe Ratio",
-          value: Number.isFinite(sharpeRatio) ? sharpeRatio.toFixed(2) : "0.00",
-          percent: clampNumber(((sharpeRatio + 1) / 4) * 100, 0, 100),
+          label: "Concentration (Top Holding)",
+          value: `${maxWeight.toFixed(1)}%`,
+          percent: clampNumber(maxWeight, 0, 100),
         },
         {
           label: "Beta",
@@ -630,8 +632,6 @@ export function PortfolioScreen({
       });
     }
 
-    const sharpeStr = pulseMetrics.rows.find((r) => r.label === "Sharpe Ratio")?.value;
-    const sharpeRatio = sharpeStr && sharpeStr !== "N/A" ? parseFloat(sharpeStr) : 1.2;
     const volStr = pulseMetrics.rows.find((r) => r.label === "Volatility")?.value;
     const vol = volStr ? parseFloat(volStr) / 100 : 0.18;
     const betaStr = pulseMetrics.rows.find((r) => r.label === "Beta")?.value;
@@ -663,9 +663,11 @@ export function PortfolioScreen({
     return {
       totalValue: total,
       dailyReturnPercent: dayPct,
-      sharpeRatio: Number.isFinite(sharpeRatio) ? Number(sharpeRatio.toFixed(2)) : 1.0,
+      // Sharpe and max drawdown require return history Velora does not store;
+      // leave undefined so the UI shows "—" instead of invented figures.
+      sharpeRatio: undefined,
       valueAtRisk95: Number((1.65 * (vol / Math.sqrt(252)) * 100).toFixed(2)),
-      maxHistoricalDrawdown: Math.abs(Number(allTimePct.toFixed(1))),
+      maxHistoricalDrawdown: undefined,
       betaVsSP500: Number.isFinite(betaVsSP500) ? Number(betaVsSP500.toFixed(2)) : 1.0,
       sectorAllocation,
       monteCarloProjections,

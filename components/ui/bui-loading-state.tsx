@@ -49,7 +49,7 @@ export function BuiLoadingState({
 
   const defaultLabel = isDeep
     ? "Velora Deep Analyst is synthesizing market intelligence"
-    : "Velora is generating instant analysis";
+    : "Velora is generating analysis";
 
   const resolvedLabel = label || defaultLabel;
 

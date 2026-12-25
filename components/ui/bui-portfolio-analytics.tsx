@@ -31,7 +31,7 @@ export function BuiPortfolioAnalytics({
         </div>
         <h3 className="text-sm font-bold text-white">Portfolio Institutional Analytics</h3>
         <p className="text-xs text-white/50 max-w-sm mx-auto mt-1.5 leading-relaxed">
-          Add your stock holdings above to calculate real-time Sharpe Ratio, Value at Risk (VaR), Beta vs S&P 500, and 3-Year Monte Carlo Projections.
+          Add your stock holdings above to see concentration, estimated Value at Risk (VaR), Beta vs S&P 500, and illustrative 3-year scenario projections.
         </p>
       </div>
     );
@@ -47,7 +47,7 @@ export function BuiPortfolioAnalytics({
           </div>
           <div>
             <h3 className="text-sm font-semibold text-white">Portfolio Institutional Analytics</h3>
-            <p className="text-[11px] text-white/50">Stress testing, VaR risk & Monte Carlo modeling</p>
+            <p className="text-[11px] text-white/50">Concentration, estimated VaR & scenario modeling</p>
           </div>
         </div>
 
@@ -72,7 +72,7 @@ export function BuiPortfolioAnalytics({
                 : "text-white/60 hover:text-white"
             )}
           >
-            Monte Carlo 3Y
+            Scenarios 3Y
           </button>
         </div>
       </div>
@@ -84,15 +84,15 @@ export function BuiPortfolioAnalytics({
             <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
               <span className="text-[11px] text-white/50 block">Sharpe Ratio</span>
               <span className="text-base font-bold text-emerald-400 font-mono block mt-0.5">
-                {metrics.sharpeRatio ?? 2.14}
+                {metrics.sharpeRatio ?? "—"}
               </span>
-              <span className="text-[10px] text-white/40">Risk-Adjusted Return</span>
+              <span className="text-[10px] text-white/40">Needs return history</span>
             </div>
 
             <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
               <span className="text-[11px] text-white/50 block">Value at Risk (95% VaR)</span>
               <span className="text-base font-bold text-amber-400 font-mono block mt-0.5">
-                -{metrics.valueAtRisk95 ?? 2.85}%
+                {metrics.valueAtRisk95 != null ? `-${metrics.valueAtRisk95}%` : "—"}
               </span>
               <span className="text-[10px] text-white/40">1-Day Max Expected Loss</span>
             </div>
@@ -100,7 +100,7 @@ export function BuiPortfolioAnalytics({
             <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
               <span className="text-[11px] text-white/50 block">Beta vs S&P 500</span>
               <span className="text-base font-bold text-teal-300 font-mono block mt-0.5">
-                {metrics.betaVsSP500 ?? 1.12}x
+                {metrics.betaVsSP500 != null ? `${metrics.betaVsSP500}x` : "—"}
               </span>
               <span className="text-[10px] text-white/40">Market Correlation</span>
             </div>
@@ -108,9 +108,9 @@ export function BuiPortfolioAnalytics({
             <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
               <span className="text-[11px] text-white/50 block">Max Drawdown</span>
               <span className="text-base font-bold text-rose-400 font-mono block mt-0.5">
-                -{metrics.maxHistoricalDrawdown ?? 12.4}%
+                {metrics.maxHistoricalDrawdown != null ? `-${metrics.maxHistoricalDrawdown}%` : "—"}
               </span>
-              <span className="text-[10px] text-white/40">Peak-to-Trough Loss</span>
+              <span className="text-[10px] text-white/40">Needs return history</span>
             </div>
           </div>
 
@@ -118,7 +118,7 @@ export function BuiPortfolioAnalytics({
           <div>
             <div className="flex items-center justify-between text-xs mb-2">
               <span className="font-semibold text-white/90">Sector Risk Exposure Matrix</span>
-              <span className="text-white/50">100% Calibrated</span>
+              <span className="text-white/50">By holding weight</span>
             </div>
 
             {/* Segmented Bar */}
@@ -150,9 +150,9 @@ export function BuiPortfolioAnalytics({
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-white/90">
-              1,000 Iteration Monte Carlo Simulation (95% CI)
+              Scenario projection (illustrative, not a forecast)
             </span>
-            <span className="text-[11px] text-teal-400 font-mono">Expected CAGR: +19.3%</span>
+            <span className="text-[11px] text-teal-400 font-mono">Assumes +9%/yr expected return</span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

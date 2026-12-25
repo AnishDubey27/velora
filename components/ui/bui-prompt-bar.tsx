@@ -23,6 +23,7 @@ export type BuiPromptBarProps = {
   onSelectModel: (modelId: string) => void;
   placeholder?: string;
   disabled?: boolean;
+  isGuest?: boolean;
   className?: string;
   onQuickPrompt?: (prompt: string) => void;
 };
@@ -37,6 +38,7 @@ export function BuiPromptBar({
   onSelectModel,
   placeholder = "Ask Velora anything about the markets, stocks, or your portfolio...",
   disabled = false,
+  isGuest = false,
   className,
 }: BuiPromptBarProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -181,6 +183,7 @@ export function BuiPromptBar({
               onSelectModel={onSelectModel}
               placement="top"
               align="left"
+              isGuest={isGuest}
             />
 
             {/* Attach Affordance Button */}

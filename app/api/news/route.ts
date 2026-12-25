@@ -21,6 +21,14 @@ function isProbablyEnglish(text: string) {
   return latinLetters.length / letters.length >= 0.8;
 }
 
+const FINANCE_RELEVANCE =
+  /\b(stock|stocks|market|markets|shares|share|earnings|revenue|profit|profits|investor|investors|trading|trader|index|indices|nasdaq|dow jones|s&p|nifty|sensex|fed|federal reserve|inflation|interest rate|economy|economic|gdp|bank|banking|oil|gold|bond|bonds|yield|ipo|dividend|buyback|merger|acquisition|quarterly|fiscal|wall street|bull|bear|rally|selloff|portfolio|equity|equities)\b/i;
+
+function isFinanceRelevant(title: unknown, summary: unknown): boolean {
+  const text = [title, summary].filter((v) => typeof v === "string").join(" ");
+  return FINANCE_RELEVANCE.test(text);
+}
+
 function stripHtml(html: unknown): string {
   if (!html || typeof html !== "string") return "";
   return html
@@ -134,8 +142,11 @@ export async function GET(request: Request) {
           timeRange: "day",
         });
 
-        if (tavilyData.results.length > 0) {
-          const normalized = tavilyData.results.map((item) => ({
+        const relevant = tavilyData.results.filter((item) =>
+          isFinanceRelevant(item.title, item.content)
+        );
+        if (relevant.length > 0) {
+          const normalized = relevant.map((item) => ({
             title: stripHtml(item.title),
             summary: stripHtml(item.content || ""),
             description: stripHtml(item.content || ""),
@@ -168,8 +179,10 @@ export async function GET(request: Request) {
         
         if (res.ok) {
           const data = await res.json();
-          const results = Array.isArray(data?.results) ? data.results : [];
-          
+          const results = (Array.isArray(data?.results) ? data.results : []).filter(
+            (item: any) => isFinanceRelevant(item?.title, item?.description)
+          );
+
           if (results.length > 0) {
             const normalized = results.map((item: any) => ({
               title: stripHtml(item.title),
@@ -202,7 +215,7 @@ export async function GET(request: Request) {
 
     if (!MARKETAUX_KEY) {
       return NextResponse.json(
-        [{ title: `Market API Keys Missing. Env: ${Object.keys(process.env).filter(k => k.includes('MARKET') || k.includes('FINN') || k.includes('SUPA') || k.includes('NEXT')).join(', ') || 'NONE'}`, summary: "Set MARKETAUX_API_KEY in .env.local." }],
+        [{ title: "News service not configured.", summary: "Market news is temporarily unavailable." }],
         { status: 500 }
       );
     }

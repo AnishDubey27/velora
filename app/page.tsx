@@ -40,6 +40,7 @@ export default function Home() {
   const [previousScreen, setPreviousScreen] = useState<NavKey>("research");
   const [authStatus, setAuthStatus] = useState<"checking" | "authenticated" | "unauthenticated">("checking");
   const [isGuest, setIsGuest] = useState(false);
+  const [userId, setUserId] = useState("");
 
   const supabase = useMemo(() => createClient(), []);
   const { mutate, cache } = useSWRConfig();
@@ -92,6 +93,7 @@ export default function Home() {
         }
 
         setIsGuest(isGuestUser(user));
+        setUserId(user.id);
         setAuthStatus("authenticated");
       } catch (err) {
         if (cancelled) return;
@@ -119,6 +121,7 @@ export default function Home() {
           signOutTimer = null;
         }
         setIsGuest(isGuestUser(session.user));
+        setUserId(session.user.id);
         setAuthStatus("authenticated");
       }
     });
@@ -327,9 +330,11 @@ export default function Home() {
         );
       case "chat":
         return (
-          <ChatScreen 
+          <ChatScreen
             initialPrompt={chatPrompt}
             skillContext={skillContext}
+            isGuest={isGuest}
+            identityKey={isGuest ? "guest" : userId || "user"}
             onBack={() => {
               setActive("dashboard");
               updateUrl("dashboard");
@@ -380,9 +385,11 @@ export default function Home() {
       case "research":
       default:
         return (
-          <ChatScreen 
+          <ChatScreen
             initialPrompt={chatPrompt}
             skillContext={skillContext}
+            isGuest={isGuest}
+            identityKey={isGuest ? "guest" : userId || "user"}
             onBack={() => {
               setActive("dashboard");
               updateUrl("dashboard");
@@ -392,7 +399,7 @@ export default function Home() {
           />
         );
     }
-  }, [active, skillLibraryOpen, skills, selectedInvestorCik, selectedStockSymbol, previousScreen, selectedSkill, chatPrompt, skillContext, isGuest, handleGuestSignUp]);
+  }, [active, skillLibraryOpen, skills, selectedInvestorCik, selectedStockSymbol, previousScreen, selectedSkill, chatPrompt, skillContext, isGuest, userId, handleGuestSignUp]);
 
   if (authStatus !== "authenticated") {
     return (

@@ -317,6 +317,9 @@ type ChatScreenProps = {
   initialPrompt?: string;
   skillContext?: SkillContext;
   onBack: () => void;
+  isGuest?: boolean;
+  /** Stable per-identity key so chat history never bleeds across guest/sign-in. */
+  identityKey?: string;
 };
 
 // Suggestion buttons shown after stock-context AI responses (from Ask Velora AI button)
@@ -328,13 +331,13 @@ const STOCK_SUGGESTIONS = [
   { label: "Tell me more about this company", icon: "🏢" },
 ];
 
-const CHAT_STORAGE_KEY = "velora_chat_history_v1";
+const chatStorageKey = (identityKey: string) => `velora_chat_history_v2:${identityKey}`;
 
-export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenProps) {
+export function ChatScreen({ initialPrompt, skillContext, onBack, isGuest = false, identityKey = "guest" }: ChatScreenProps) {
   const [messages, setMessages] = useState<Message[]>(() => {
     if (typeof window !== "undefined") {
       try {
-        const saved = localStorage.getItem(CHAT_STORAGE_KEY);
+        const saved = localStorage.getItem(chatStorageKey(identityKey));
         if (saved) {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed) && parsed.length > 0) {
@@ -377,19 +380,37 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
     } catch {}
   }, [selectedModel]);
 
+  // Reload history when identity changes (guest <-> signed-in) so one
+  // identity's conversation never shows under another.
+  const loadedIdentityRef = useRef(identityKey);
+  useEffect(() => {
+    if (loadedIdentityRef.current === identityKey) return;
+    loadedIdentityRef.current = identityKey;
+    try {
+      const saved = localStorage.getItem(chatStorageKey(identityKey));
+      const parsed = saved ? JSON.parse(saved) : null;
+      setMessages(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setMessages([]);
+    }
+    setThoughtDurations({});
+    setActiveSkillId("");
+    setActiveSuggestions([]);
+  }, [identityKey]);
+
   // Persist chat history to localStorage on completion
   useEffect(() => {
     if (!isLoading && messages.length > 0) {
       try {
         const valid = messages.filter(m => m.content && m.content.trim() !== "");
         if (valid.length > 0) {
-          localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(valid));
+          localStorage.setItem(chatStorageKey(identityKey), JSON.stringify(valid));
         }
       } catch (e) {
         console.error("Failed to save chat history:", e);
       }
     }
-  }, [messages, isLoading]);
+  }, [messages, isLoading, identityKey]);
 
   const handleClearHistory = () => {
     setMessages([]);
@@ -397,7 +418,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
     setActiveSkillId("");
     setActiveSuggestions([]);
     try {
-      localStorage.removeItem(CHAT_STORAGE_KEY);
+      localStorage.removeItem(chatStorageKey(identityKey));
     } catch {}
   };
 
@@ -744,7 +765,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
             <span className="hidden sm:inline">New Chat</span>
           </button>
         )}
-        <BuiModelSelector selectedModel={selectedModel} onSelectModel={setSelectedModel} />
+        <BuiModelSelector selectedModel={selectedModel} onSelectModel={setSelectedModel} isGuest={isGuest} />
       </div>
 
       <div className="flex-1 overflow-y-auto app-scroll px-4 py-6 space-y-6">
@@ -818,7 +839,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
                     label={
                       isDeep
                         ? "Velora Deep Analyst is synthesizing market intelligence"
-                        : "Velora is generating instant analysis"
+                        : "Velora is generating analysis"
                     }
                   />
                 </div>
@@ -860,6 +881,7 @@ export function ChatScreen({ initialPrompt, skillContext, onBack }: ChatScreenPr
           isLoading={isLoading}
           selectedModel={selectedModel}
           onSelectModel={setSelectedModel}
+          isGuest={isGuest}
         />
         <p className="mt-1 md:mt-2 text-center text-[10px] text-white/40">
           Velora AI is a market intelligence and quantitative research tool. Insights are for educational purposes only, not financial advice.

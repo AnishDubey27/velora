@@ -44,13 +44,9 @@ export async function GET() {
   const asOf = new Date().toISOString();
 
   try {
-    const [economicRaw, earningsRaw] = await Promise.all([
-      fetchJson(
-        `https://finnhub.io/api/v1/calendar/economic?from=${from}&to=${to}&token=${encodeURIComponent(
-          FINNHUB_KEY
-        )}`,
-        { cache: "no-store" }
-      ).catch((err: unknown) => { console.error("[/api/dashboard/events] Economic calendar fetch failed:", err); return { economicCalendar: [] }; }),
+    // NOTE: Finnhub's economic calendar is premium-only (403 on the free
+    // tier), so it is intentionally not called. Earnings calendar is free.
+    const [earningsRaw] = await Promise.all([
       fetchJson(
         `https://finnhub.io/api/v1/calendar/earnings?from=${from}&to=${to}&international=false&token=${encodeURIComponent(
           FINNHUB_KEY
@@ -59,20 +55,7 @@ export async function GET() {
       ).catch((err: unknown) => { console.error("[/api/dashboard/events] Earnings calendar fetch failed:", err); return { earningsCalendar: [] }; }),
     ]);
 
-    const economic = (economicRaw?.economicCalendar ?? [])
-      .map((e: any) => ({
-        time: typeof e?.time === "string" ? e.time : null,
-        event: typeof e?.event === "string" ? e.event : null,
-        country: typeof e?.country === "string" ? e.country : null,
-        impact: typeof e?.impact === "string" ? e.impact : null,
-        estimate: toNumber(e?.estimate),
-        prev: toNumber(e?.prev),
-        actual: toNumber(e?.actual),
-        unit: typeof e?.unit === "string" ? e.unit : null,
-      }))
-      .filter((e: any) => !!e.event && !!e.time)
-      .sort((a: any, b: any) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))
-      .slice(0, 8);
+    const economic: Array<Record<string, unknown>> = [];
 
     const earnings = (earningsRaw?.earningsCalendar ?? [])
       .map((e: any) => ({

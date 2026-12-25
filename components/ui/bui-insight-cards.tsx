@@ -720,21 +720,21 @@ export function BuiInsightCards({
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/10">
               <span className="text-[10px] text-white/50 uppercase font-semibold block">95% Daily VaR</span>
-              <span className="text-sm font-mono font-bold text-white mt-1 block">2.4%</span>
+              <span className="text-sm font-mono font-bold text-white mt-1 block">—</span>
             </div>
             <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/10">
               <span className="text-[10px] text-white/50 uppercase font-semibold block">Sharpe Ratio</span>
-              <span className="text-sm font-mono font-bold text-teal-300 mt-1 block">1.85</span>
+              <span className="text-sm font-mono font-bold text-teal-300 mt-1 block">—</span>
             </div>
             <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/10">
               <span className="text-[10px] text-white/50 uppercase font-semibold block">Beta vs SPY</span>
-              <span className="text-sm font-mono font-bold text-white mt-1 block">1.08</span>
+              <span className="text-sm font-mono font-bold text-white mt-1 block">—</span>
             </div>
           </div>
 
           <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-xs text-white/70 flex items-center gap-2">
             <ShieldAlert size={15} className="text-amber-400 shrink-0" />
-            <span>Optimal sizing recommendation: cap single-name risk below 20% to mitigate drawdowns.</span>
+            <span>Risk ratios need return history Velora does not store yet. General guidance: cap single-name risk below 20% to mitigate drawdowns.</span>
           </div>
         </div>
       ),
