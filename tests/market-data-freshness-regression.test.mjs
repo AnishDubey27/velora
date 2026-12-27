@@ -93,6 +93,25 @@ console.log("Test 3: Session Status Computation...");
   assert.equal(inWeekend.phase, "WEEKEND_CLOSED");
   assert.ok(inWeekend.latestCompletedSessionLabel.includes("Friday's close (11/13/2026)"));
 
+  // Christmas 2026 (Friday): US + IN both holiday-closed, latest session
+  // Thu Dec 24, next open Monday Dec 28 — never "weekend" or "tomorrow".
+  const christmas = new Date("2026-12-25T17:00:00Z");
+  const usChristmas = getMarketSessionStatus("US", christmas);
+  assert.equal(usChristmas.phase, "HOLIDAY_CLOSED");
+  assert.equal(usChristmas.latestCompletedSessionDate, "2026-12-24");
+  assert.ok(usChristmas.nextSessionOpensLabel.includes("Monday"), usChristmas.nextSessionOpensLabel);
+  const inChristmas = getMarketSessionStatus("IN", christmas);
+  assert.equal(inChristmas.phase, "HOLIDAY_CLOSED");
+  assert.equal(inChristmas.latestCompletedSessionDate, "2026-12-24");
+
+  // Monday Dec 28 00:15 IST (Sunday 18:45 UTC) pre-market: latest completed
+  // IN session is Thu Dec 24. Regression: UTC/market-timezone mixing in
+  // trading-day arithmetic landed on Sat Dec 26 and marked data STALE.
+  const mondayEarlyIst = new Date("2026-12-27T18:45:00Z");
+  const inMonday = getMarketSessionStatus("IN", mondayEarlyIst);
+  assert.equal(inMonday.phase, "PRE_MARKET");
+  assert.equal(inMonday.latestCompletedSessionDate, "2026-12-24");
+
   console.log("✓ Test 3 Passed: Session calculations for IN and US match expectations");
 }
 

@@ -155,28 +155,34 @@ export function isMarketHoliday(market: MarketCode, dateStr: string): boolean {
   return MARKET_HOLIDAYS[market].has(dateStr);
 }
 
-// Helper: subtract trading days (weekend aware)
-export function getPreviousTradingDay(date: Date, market?: MarketCode): Date {
-  const d = new Date(date);
+// Trading-day arithmetic on market-local calendar dates. Mixing UTC
+// weekdays with market-timezone dates breaks near midnight IST (e.g.
+// Monday 00:15 IST = Sunday 18:45 UTC landed the "previous trading day"
+// on Saturday Dec 26 instead of Thursday Dec 24 after the Christmas
+// holiday, marking fresh Nifty data STALE). Returns UTC noon of the
+// market-local date, which formats to the same calendar day in both
+// Asia/Kolkata and America/New_York.
+function shiftTradingDay(date: Date, market: MarketCode | undefined, step: 1 | -1): Date {
+  const timeZone = market ? MARKET_TIME_ZONES[market] : "UTC";
+  let cursor = new Date(formatDateInTimeZone(date, timeZone) + "T12:00:00Z");
   do {
-    d.setUTCDate(d.getUTCDate() - 1);
-    const day = d.getUTCDay();
+    cursor = new Date(cursor.getTime() + step * 86_400_000);
+    const dateStr = cursor.toISOString().slice(0, 10);
+    const day = cursor.getUTCDay();
     const isWeekend = day === 0 || day === 6;
-    const isHoliday = market !== undefined && isMarketHoliday(market, formatDateInTimeZone(d, MARKET_TIME_ZONES[market]));
-    if (!isWeekend && !isHoliday) return d;
+    const isHoliday = market !== undefined && isMarketHoliday(market, dateStr);
+    if (!isWeekend && !isHoliday) return cursor;
   } while (true);
+}
+
+// Helper: subtract trading days (weekend + holiday aware)
+export function getPreviousTradingDay(date: Date, market?: MarketCode): Date {
+  return shiftTradingDay(date, market, -1);
 }
 
 // Helper: next trading day strictly after the given date (weekend + holiday aware)
 export function getNextTradingDay(date: Date, market?: MarketCode): Date {
-  const d = new Date(date);
-  do {
-    d.setUTCDate(d.getUTCDate() + 1);
-    const day = d.getUTCDay();
-    const isWeekend = day === 0 || day === 6;
-    const isHoliday = market !== undefined && isMarketHoliday(market, formatDateInTimeZone(d, MARKET_TIME_ZONES[market]));
-    if (!isWeekend && !isHoliday) return d;
-  } while (true);
+  return shiftTradingDay(date, market, 1);
 }
 
 const PHASE_LABELS: Record<SessionPhase, string> = {
